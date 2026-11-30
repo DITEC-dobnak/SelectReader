@@ -70,15 +70,30 @@ main { display: grid; grid-template-columns: 350px minmax(0, 1fr); min-height: c
 .searchbox > span { font-size: 23px; color: #7d8ca5; line-height: 20px; }
 .searchbox input { width: 100%; min-width: 0; border: none; outline: none; background: transparent; padding: 3px; }
 kbd { font: 10px "Segoe UI", sans-serif; white-space: nowrap; border: 1px solid #dce3ee; border-radius: 4px; padding: 3px; color: #8794a9; }
-.kinds { display: flex; gap: 4px; margin: 18px 0 13px; }
+.kinds { display: flex; flex-wrap: wrap; gap: 4px; margin: 18px 0 13px; }
 .kinds button { flex: 1; border: none; font-size: 12px; padding: 8px 4px; }
 .kinds button[aria-pressed=true] { background: #eaf1ff; color: #245cce; font-weight: 600; }
 .kinds span { font-size: 10px; opacity: .8; }
+.relationship-tree { padding-bottom: 12px; }
+.relationship-category { margin: 3px 0; }
+.relationship-category > summary, .relationship-folder > summary { cursor: pointer; padding: 5px 2px; user-select: none; }
+.relationship-category > summary { font-weight: 600; }
+.relationship-folder { margin-left: 18px; }
+.relationship-node { margin-left: 18px; }
+.relationship-row { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.relationship-toggle { flex: 0 0 22px; border: 0; padding: 2px; background: transparent; color: var(--muted); font-size: 17px; }
+.relationship-toggle-placeholder { flex: 0 0 22px; }
+.relationship-object { flex: 1; min-width: 0; border: 0; padding: 4px 5px; background: transparent; text-align: left; overflow-wrap: anywhere; }
+.relationship-children { margin-left: 12px; border-left: 1px solid var(--border); }
+.relationship-empty { display: block; padding: 5px 8px; color: var(--muted); font-size: 11px; }
 .filters { display: flex; gap: 7px; }
 #diagram-types { flex: 1; display: flex; flex-wrap: wrap; gap: 4px; }
 #diagram-types button { border: none; padding: 5px 8px; font-size: 12px; }
 #diagram-types button[aria-pressed=true] { background: #eaf1ff; color: #245cce; font-weight: 600; }
 #diagram-types small { opacity: .8; }
+#relationship-categories { flex: 1; display: flex; flex-wrap: wrap; gap: 4px; }
+#relationship-categories button { border: none; padding: 5px 8px; font-size: 12px; }
+#relationship-categories button[aria-pressed=true] { background: #eaf1ff; color: #245cce; font-weight: 600; }
 #favorites-filter { align-self: flex-start; }
 select { border: 1px solid var(--border); border-radius: 6px; padding: 8px; background: #fff; color: #57677f; min-width: 0; }
 .filters select { flex: 1; width: 100%; font-size: 12px; }
@@ -180,8 +195,8 @@ dialog::backdrop { background: #15284065; backdrop-filter: blur(3px); }
 #recent-models button { text-align: left; }
 .diagram-toolbar { display: flex; align-items: center; gap: 7px; padding: 15px 20px; background: #fff; flex-wrap: wrap; }
 .diagram-toolbar input { border: 1px solid var(--border); border-radius: 6px; padding: 8px; width: 200px; }
-.diagram-toolbar .operations-toggle { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-.diagram-toolbar .operations-toggle input { width: auto; }
+.diagram-toolbar :is(.associated-attributes-toggle,.operations-toggle) { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.diagram-toolbar :is(.associated-attributes-toggle,.operations-toggle) input { width: auto; }
 .diagram-notice { color: #8896aa; padding: 7px 20px; font-size: 10px; background: #f8fafd; }
 .diagram-notice:empty { display: none; }
 .diagram { height: max(450px, calc(100vh - 410px)); background-color: #f9fbfe; background-image: radial-gradient(#dce4f1 1px, transparent 1px); background-size: 20px 20px; touch-action: none; cursor: grab; }

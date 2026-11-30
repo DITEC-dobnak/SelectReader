@@ -55,6 +55,25 @@ test('confirmation diagram places all relationship captions outside class boxes,
   }
 });
 
+test('crowded repeated associations keep multiplicity captions separate', t => {
+  const svg = mockSvg(t);
+  const classes = ['A','B'].map(id => ({id,name:id,target:{id},attributes:[],operations:[]}));
+  const edges = Array.from({length:8},(_,i) => ({
+    type:'association',
+    label:String(i),
+    ends:[{classId:'A',multiplicity:'0..1'},{classId:'B',multiplicity:'1'}],
+  }));
+  renderUml(svg,{kind:'class',classes,edges,notes:[]},null);
+  const captions = svg.children.filter(g=>g.attrs.class==='symbol uml-association')
+    .flatMap(g=>g.children.filter(node=>node.tag==='text' && node.attrs.class==='association-caption'));
+  for (let i=0;i<captions.length;i++) for (let j=i+1;j<captions.length;j++) {
+    const a=captions[i], b=captions[j], right=node=>+node.attrs.x+8*node.textContent.length;
+    assert.ok(right(a)<=+b.attrs.x || right(b)<=+a.attrs.x ||
+      +a.attrs.y-15>=+b.attrs.y+4 || +b.attrs.y-15>=+a.attrs.y+4,
+    `${a.textContent} overlaps ${b.textContent}`);
+  }
+});
+
 test('a stored note link connects the note box to the referenced class symbol only', t => {
   const svg = mockSvg(t);
   const uml = { kind: 'class', classes: ['A', 'B'].map(id => ({ id, name: id, attributes: [], operations: [] })),
@@ -103,6 +122,56 @@ test('class routes bypass intervening boxes and avoid a previously drawn crossin
   assert.ok(classRoute(a,a,[a,b]).length>=4);
 });
 
+test('class routes use another outer track when the existing side gutters are occupied', () => {
+  const a = {x:100,y:0,width:100,height:50};
+  const b = {x:100,y:400,width:100,height:50};
+  const obstacle = {x:80,y:100,width:140,height:250};
+  const occupied = [[[64,50],[64,384]],[[236,50],[236,384]]];
+  const used = occupied.map(segment => segment.map(point => [...point]));
+  const preferred = [[150,50],[150,70],[64,70],[64,400],[150,400]];
+  const path = classRoute(a,b,[a,b,obstacle],used,[64,236],preferred,true);
+  const sharesTrack = path.slice(1).some((end,i) => {
+    const start = path[i];
+    return occupied.some(([p,q]) => start[0]===end[0] && p[0]===q[0] && start[0]===p[0] &&
+      Math.min(Math.max(start[1],end[1]),Math.max(p[1],q[1])) >
+      Math.max(Math.min(start[1],end[1]),Math.min(p[1],q[1])));
+  });
+  assert.equal(sharesTrack,false);
+  assert.deepEqual([path[0],path.at(-1)],[preferred[0],preferred.at(-1)]);
+  assert.ok(path.some(([x,y],i) => i>0 && path[i-1][0]===x && (x===52 || x===248)));
+});
+
+test('repeated class associations choose distinct ports instead of sharing a corridor', () => {
+  const a = {x:100,y:0,width:120,height:60};
+  const b = {x:100,y:300,width:120,height:60};
+  const used = [];
+  const first = classRoute(a,b,[a,b],used);
+  const occupied = used.map(segment => segment.map(point => [...point]));
+  const second = classRoute(a,b,[a,b],used);
+  const overlap = second.slice(1).reduce((total,end,i) => {
+    const start = second[i];
+    return total + occupied.reduce((sum,[p,q]) => {
+      if (start[0]===end[0] && p[0]===q[0] && start[0]===p[0])
+        return sum + Math.max(0,Math.min(Math.max(start[1],end[1]),Math.max(p[1],q[1]))-
+          Math.max(Math.min(start[1],end[1]),Math.min(p[1],q[1])));
+      if (start[1]===end[1] && p[1]===q[1] && start[1]===p[1])
+        return sum + Math.max(0,Math.min(Math.max(start[0],end[0]),Math.max(p[0],q[0]))-
+          Math.max(Math.min(start[0],end[0]),Math.min(p[0],q[0])));
+      return sum;
+    },0);
+  },0);
+  assert.notDeepEqual(first,second);
+  assert.equal(overlap,0);
+});
+
+test('crowded repeated associations spread beyond the nearest twelve ports', () => {
+  const a = {x:100,y:0,width:200,height:60};
+  const b = {x:100,y:300,width:200,height:60};
+  const used = [], ports = [];
+  for (let i=0;i<20;i++) ports.push(classRoute(a,b,[a,b],used)[0][0]);
+  assert.ok(new Set(ports).size >= 16);
+});
+
 test('class UML reads members and both semantic association ends without a global association/role index', async () => {
   const a = item('class-a', 'Account', '_Ent2_Class'), b = item('class-b', 'Owner', '_Ent2_Class');
   const attribute = item('attribute', 'name', '_Ent2_Attribute'), operation = item('operation', 'change', '_Ent2_Operation');
@@ -123,7 +192,7 @@ test('class UML reads members and both semantic association ends without a globa
     [end.id, data({ AssociationEnd: '1' }, [relation('_Ent2_Role_To_Class', b)])],
   ]);
   const result = await classDiagramData([
-    { id: 'a', target: a, fields: { Type: 'CD::Class' }, endpoints: [] },
+    { id: 'a', target: a, fields: { Type: 'CD::Class', ViewRoleAttributes: 'true' }, endpoints: [] },
     { id: 'b', target: b, fields: { Type: 'CD::Class' }, endpoints: [] },
     { id: 'ab', target: association, fields: { Type: 'CD::Association' }, endpoints: [{ id: 'a' }, { id: 'b' }] },
   ], async item => {
@@ -133,6 +202,10 @@ test('class UML reads members and both semantic association ends without a globa
   assert.equal(result.classes.length, 2);
   assert.equal(result.classes[0].attributes[0].type, 'String');
   assert.equal(result.classes[0].attributes[0].target.id, 'attribute');
+  assert.deepEqual(result.classes[0].attributes[1], {
+    id: 'start', target: start, name: 'accounts', type: 'Owner', access: undefined, isAssociated: true,
+  });
+  assert.deepEqual(result.classes[1].attributes.map(attribute => attribute.name), ['owner']);
   assert.deepEqual(result.classes[0].operations[0].parameters, ['second: String', 'first: String']);
   assert.deepEqual(result.edges[0].ends.map(end => [end.classId, end.name, end.multiplicity]),
     [['class-a', 'accounts', '*'], ['class-b', 'owner', '1']]);
@@ -197,6 +270,46 @@ test('toggling operations reflows the class and restores the full signature with
   assert.ok(draw(true).some(c=>c.textContent==='submit(text)'));
 });
 
+test('toggling associated attributes hides only role members, not ordinary attributes or operations', t => {
+  const uml = {kind:'class',classes:[{id:'a',name:'A',signature:true,attributes:[
+    {name:'field'}, {name:'related',type:'B',isAssociated:true}],
+    operations:[{name:'submit',parameters:['text']}]}],edges:[],notes:[]};
+  const draw = showAssociatedAttributes => {
+    const svg = mockSvg(t);
+    renderUml(svg,uml,null,{showAssociatedAttributes});
+    return svg.children.find(c=>c.attrs.class==='symbol uml-class').children;
+  };
+  const visible = draw(true), hidden = draw(false);
+  assert.ok(visible.some(c=>c.textContent==='field') && visible.some(c=>c.textContent==='related: B'));
+  assert.ok(hidden.some(c=>c.textContent==='field') && !hidden.some(c=>c.textContent==='related: B'));
+  assert.ok(hidden.some(c=>c.textContent==='submit(text)'));
+});
+
+test('the hidden-attribute toggle reveals attributes hidden by Select Architect', t => {
+  const uml = {kind:'class',classes:[
+    {id:'hidden',name:'Účel pobytu cudzinca',attributes:[{name:'Znenie pre DoPP',access:'3'}],operations:[]},
+    {id:'shown',name:'Predloha žiadosti',attributes:[{name:'Povolanie',access:'3'}],operations:[]},
+  ],edges:[],notes:[]};
+  const symbols = [
+    {id:'hidden',fields:{ViewPublicAttributes:'false',ViewPrivateAttributes:'false',
+      ViewProtectedAttributes:'false',ViewPackagedAttributes:'false'}},
+    {id:'shown',fields:{ViewPublicAttributes:'true',ViewPrivateAttributes:'true',
+      ViewProtectedAttributes:'true',ViewPackagedAttributes:'true'}},
+  ];
+  const draw = showAssociatedAttributes => {
+    const svg = mockSvg(t);
+    renderUml(svg,uml,null,{symbols,showAssociatedAttributes});
+    return svg.children;
+  };
+  const matched = draw(false), expanded = draw(true);
+  const hidden = matched.find(c=>c.attrs['aria-label']==='Účel pobytu cudzinca');
+  const shown = matched.find(c=>c.attrs['aria-label']==='Predloha žiadosti');
+  const revealed = expanded.find(c=>c.attrs['aria-label']==='Účel pobytu cudzinca');
+  assert.ok(!hidden.children.some(c=>c.textContent==='Znenie pre DoPP'));
+  assert.ok(shown.children.some(c=>c.textContent==='Povolanie'));
+  assert.ok(revealed.children.some(c=>c.textContent==='Znenie pre DoPP'));
+});
+
 test('a native CLD keeps a side branch horizontal and a lower branch vertical', t => {
   const svg = mockSvg(t);
   const classes = ['center','right','bottom'].map(id=>({id,name:id,attributes:[{name:'field',optional:true}],
@@ -227,6 +340,113 @@ test('a tall native class only displaces its neighbors, not the row spacing in a
   assert.ok(tall.memberRows.operations.every(rows=>rows.length>1));
   assert.ok(below.y >= tall.y+tall.height && below.y < tall.y+tall.height+100);
   assert.ok(expanded.height < tall.height+300);
+});
+
+test('dense native CLDs retain SA placement when most associations have saved routes', () => {
+  const classes = Array.from({length:9},(_,i)=>({id:`c${i}`,name:`C${i}`,attributes:[],operations:[]}));
+  const edges = classes.slice(1).map((child,i)=>({id:`e${i}`,symbolIds:['c0',child.id]}));
+  const symbols = classes.map(({id},i)=>({id,fields:{Position:`${i*1000} ${i*500}`,Width:'400',Height:'200'}}));
+  symbols.push(...edges.slice(0,4).map(({id})=>({id,fields:{Waypoints:'100 100'}})));
+  const layout=classLayout({classes,edges},undefined,symbols);
+  assert.ok(layout.project);
+  assert.equal(layout.fanRoutes.size,edges.length);
+  assert.equal(new Set([...layout.fanRoutes.values()].map(path=>path[0][0])).size,edges.length);
+});
+
+test('saved routes in separate namespaces keep local coordinates without overlapping frames', () => {
+  const classes = ['a1','a2','b1','b2'].map((id,i)=>({
+    id,name:id,namespace:i<2?'first':'second',attributes:[],operations:[],
+  }));
+  const edges = [
+    {id:'route-a',symbolIds:['a1','a2']},
+    {id:'route-b',symbolIds:['b1','b2']},
+    {id:'cross',symbolIds:['a1','b2']},
+  ];
+  const symbols = classes.map(({id},i)=>({id,fields:{
+    Position:`${i%2*2000} 0`,Width:'400',Height:'200',
+  }}));
+  symbols.push({id:'route-a',fields:{Waypoints:'1000 500'}},{id:'route-b',fields:{Waypoints:'1000 500'}});
+  const layout = classLayout({classes,edges},undefined,symbols);
+  const byId = new Map(layout.nodes.map(node=>[node.id,node]));
+  assert.equal(layout.groups.length,2);
+  assert.ok(byId.get('b1').y > byId.get('a1').y);
+  assert.ok(layout.project([1000,500],byId.get('a1'),byId.get('a2')));
+  assert.equal(layout.project([1000,500],byId.get('a1'),byId.get('b2')),undefined);
+});
+
+test('high-fanout saved namespace diagrams avoid waypoint projection', () => {
+  const classes = [{id:'source',name:'Source',namespace:'first',attributes:[],operations:[]}];
+  classes.push(...Array.from({length:8},(_,i)=>({
+    id:`target${i}`,name:`Target ${i}`,namespace:'second',attributes:[],operations:[],
+  })));
+  const edges = classes.slice(1).map((child,i)=>({id:`cross${i}`,symbolIds:['source',child.id]}));
+  const symbols = classes.map(({id},i)=>({id,fields:{Position:`${i*500} 0`,Width:'400',Height:'200'}}));
+  symbols.push(...edges.slice(0,4).map(({id})=>({id,fields:{Waypoints:'100 100'}})));
+  const layout = classLayout({classes,edges},undefined,symbols);
+  assert.equal(layout.project,undefined);
+  assert.equal(layout.groups.length,2);
+});
+
+test('saved waypoints follow local class displacement caused by expanded content', () => {
+  const classes = ['tall','below'].map((id,i)=>({id,name:id,attributes:i?[]:Array.from({length:20},()=>({name:'field'})),operations:[]}));
+  const symbols = classes.map(({id},i)=>({id,fields:{Position:`0 ${i*500}`,Width:'600',Height:'300'}}));
+  const {nodes,project} = classLayout({classes},undefined,symbols);
+  assert.ok(nodes[1].y > 230);
+  assert.deepEqual(project([0,250],nodes[0],nodes[1],.5),[30,130+(nodes[1].y-230)/2]);
+});
+
+test('distinct package presentations keep local classes beside the hub with separate horizontal links', t => {
+  const svg=mockSvg(t);
+  const classes=['hub','peer'].map(id=>({id,name:id,namespace:'Shared',
+    attributes:id==='hub'?Array.from({length:36},()=>({name:'field'})):[],operations:[]}));
+  const symbols=classes.flatMap(({id},i)=>[
+    {id:`frame-${id}`,target:{name:'Shared'},fields:{Type:'CD::Package',
+      Position:`${2000*i} ${700*i}`,Width:'900',Height:'600'}},
+    {id,fields:{Type:'CD::Class',Position:'50 100',Width:'600',Height:'300'},
+      relations:[relation('_Ent2_CDClass_To_CDPackage',{id:`frame-${id}`})]},
+  ]);
+  const edges=Array.from({length:3},(_,i)=>({id:`e${i}`,symbolIds:['peer','hub']}));
+  renderUml(svg,{kind:'class',classes,edges,notes:[]},null,{symbols});
+  const [a,b]=svg.children.filter(g=>g.attrs.class==='symbol uml-class')
+    .map(g=>g.children.find(n=>n.tag==='rect').attrs);
+  assert.ok(b.x>a.x+a.width && b.y>a.y && b.y+b.height<a.y+a.height);
+  assert.equal(svg.children.filter(n=>n.tag==='text' && n.textContent==='Shared').length,2);
+  const lanes=svg.children.filter(g=>g.attrs.class==='symbol uml-association').map(g=>{
+    const path=g.children.find(n=>n.attrs.class==='association-line').attrs.d;
+    const [,x,y,X,Y]=/^M([\d.]+),([\d.]+) L([\d.]+),([\d.]+)$/.exec(path).map(Number);
+    assert.equal(x,b.x); assert.equal(X,a.x+a.width); assert.equal(y,Y);
+    return y;
+  });
+  assert.equal(new Set(lanes).size,3);
+});
+
+test('multi-point SA routes connect off-axis bends orthogonally to native class frames', t => {
+  const svg = mockSvg(t);
+  const classes = ['A','B'].map(id=>({id,name:id,attributes:[],operations:[]}));
+  const edge = {id:'route',symbolIds:['A','B']};
+  const symbols = [
+    {id:'A',fields:{Position:'0 0',Width:'400',Height:'200'}},
+    {id:'B',fields:{Position:'2000 0',Width:'400',Height:'200'}},
+    {id:'route',fields:{Waypoints:'1000 500 1200 1000'}},
+  ];
+  renderUml(svg,{kind:'class',classes,edges:[edge],notes:[]},null,{symbols});
+  const path = svg.children.find(g=>g.attrs.class==='symbol uml-association')
+    .children.find(p=>p.attrs.class==='association-line').attrs.d;
+  const segments=[];
+  let previous;
+  for (const [,command,x,y] of path.matchAll(/([ML])(-?[\d.]+),(-?[\d.]+)/g)) {
+    const point=[Number(x),Number(y)];
+    if (command==='L') {
+      assert.ok(previous[0]===point[0] || previous[1]===point[1]);
+      segments.push([previous,point]);
+    }
+    previous=point;
+  }
+  const liesOnRoute=([x,y])=>segments.some(([[x1,y1],[x2,y2]])=>
+    x1===x2 && x===x1 && y>=Math.min(y1,y2) && y<=Math.max(y1,y2) ||
+    y1===y2 && y===y1 && x>=Math.min(x1,x2) && x<=Math.max(x1,x2));
+  assert.ok(liesOnRoute([430,230]));
+  assert.ok(liesOnRoute([510,430]));
 });
 
 test('SA draws the opposite stored multiplicity at each class without exchanging role names', t => {

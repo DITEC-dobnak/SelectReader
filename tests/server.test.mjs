@@ -60,6 +60,29 @@ test('release notification only advertises newer stable versions, comparing nume
   await assert.rejects(checkRelease('1.0.0', async () => new Response(null,{status:403})), /403/);
 });
 
+test('update checks are shared across views and retry after an hour, including after a failure', async t => {
+  let calls = 0, now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const {base} = await setup(t, {releaseProvider: async () => {
+    if (++calls === 2) throw new Error('offline');
+    return calls === 1 ? null : '2.0.0';
+  }});
+  const check = () => fetch(`${base}/api/update`);
+  const first = await Promise.all([check(), check()]);
+  assert.equal((await first[0].json()).available, null);
+  assert.equal((await first[1].json()).available, null);
+  now += 3_599_999;
+  assert.equal((await (await check()).json()).available, null);
+  assert.equal(calls, 1);
+  now++;
+  assert.ok(!(await check()).ok);
+  assert.ok(!(await check()).ok);
+  assert.equal(calls, 2);
+  now += 3_600_000;
+  assert.equal((await (await check()).json()).available, '2.0.0');
+  assert.equal(calls, 3);
+});
+
 test('missing-only retries preserve fresh entries and narrow the next retry after partial success', async t => {
   const keys = ['_Ent2_A','_Ent2_B','_Ent2_C'], modelId = '00010002000000ff';
   const seen = [];
@@ -282,6 +305,17 @@ test('catalog lists all matches of one required type without an 80-item cutoff',
   assert.ok(!all.items.some(entry => entry.id === item.id));
   for (const query of ['', '?type=', '?kind=diagrams'])
     assert.equal((await fetch(`${base}/api/search${query}`)).status, 400);
+});
+
+test('relationships search can find objects across types without selecting a dictionary type', async t => {
+  const { base, reader } = await setup(t);
+  const requirement = { ...item, id: 'requirement', type: 'Requirement', name: 'Actual ECU requirement' };
+  reader.entries.set(requirement.id, requirement);
+  const result = await (await fetch(`${base}/api/search?kind=relationships&q=actual%20ecu`)).json();
+  assert.equal(result.total, 1);
+  assert.deepEqual(result.items, [requirement]);
+  const typed = await (await fetch(`${base}/api/search?kind=relationships&type=Class&q=actual%20ecu`)).json();
+  assert.equal(typed.total, 0);
 });
 
 test('removing a local copy requires origin and explicit closure of the active model; other copies survive', async t => {

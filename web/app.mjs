@@ -1,5 +1,6 @@
 import { Diagram } from './diagram.mjs';
 import { descriptionText } from './uml.mjs';
+import { groupRelationshipCategories, groupRelationshipChildren } from './relationships.mjs';
 
 const $ = id => document.getElementById(id);
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
@@ -90,6 +91,8 @@ const defaultDiagramType = 'Object Sequence Diagram';
 let state = null, kind = 'diagrams', preferredType = defaultDiagramType, selectedId = null, selectedEntry = null;
 let repositories = [], discoveredServer = '', searchSequence = 0, detailSequence = 0, favoriteOnly = false;
 let items = [], favorites = new Set(), pollTimer, searchTimer;
+let relationshipRoot = null, relationshipRootKey = '', relationshipRootPromise = null, relationshipTreeRendered = false;
+let relationshipCategory = 'Requirements';
 let preparedAuthentication = null, authenticationGeneration = 0, authenticationBusy = false;
 let windowsConnectionBusy = false;
 let modelListGeneration = 0;
@@ -479,6 +482,14 @@ function renderState() {
     if (/\bdiagram\b/i.test(type)) diagrams += count; else dictionary += count;
   }
 
+  if (relationshipRootKey !== relationshipKey()) {
+    relationshipRoot = null;
+    relationshipRootPromise = null;
+    relationshipRootKey = relationshipKey();
+    relationshipTreeRendered = false;
+    relationshipCategory = 'Requirements';
+    $('relationship-categories').replaceChildren();
+  }
   renderCatalogControls(diagrams, dictionary);
 }
 
@@ -556,6 +567,7 @@ function renderExport(job) {
 const diagramPriority = ['Object Sequence Diagram', 'Class Diagram', 'Use Case Diagram'];
 const diagramRank = type => diagramPriority.includes(type) ? diagramPriority.indexOf(type) : diagramPriority.length;
 function activeCatalogType() {
+  if (kind === 'relationships') return '';
   return kind === 'diagrams' ? $('diagram-types').querySelector('[aria-pressed=true]')?.value ?? '' : $('type-filter').value;
 }
 
@@ -565,7 +577,10 @@ function renderCatalogControls(diagrams, dictionary) {
   document.querySelectorAll('[data-kind]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.kind === kind)));
   const group = $('diagram-types');
   group.hidden = kind !== 'diagrams';
-  $('type-filter').hidden = kind === 'diagrams';
+  $('relationship-categories').hidden = kind !== 'relationships';
+  $('type-filter').hidden = kind !== 'dictionary';
+  $('favorites-filter').hidden = kind === 'relationships';
+  if (kind === 'relationships') return;
   if (kind === 'diagrams') {
     const types = Object.entries(state.types).filter(([type]) => /\bdiagram\b/i.test(type))
       .sort(([a],[b]) => diagramRank(a) - diagramRank(b) || a.localeCompare(b, 'sk'));
@@ -601,6 +616,27 @@ function renderCatalogControls(diagrams, dictionary) {
 async function runSearch() {
   const sequence = ++searchSequence;
   const started = performance.now();
+  if (kind === 'relationships') {
+    items = [];
+    const query = $('search').value.trim();
+    if (query) {
+      const params = new URLSearchParams({ q: query, kind: 'relationships' });
+      const result = await api(`/api/search?${params}`);
+      if (sequence !== searchSequence) return;
+      items = result.items;
+      $('result-count').textContent = `${result.total.toLocaleString('sk')} výsledkov`;
+      $('search-time').textContent = `${Math.round(performance.now() - started)} ms`;
+      renderResults();
+      return;
+    }
+    $('result-count').textContent = state?.selection ? 'Strom modelu' : 'Vyber model';
+    $('search-time').textContent = '';
+    renderResults();
+    if (!state?.selection) return;
+    await loadRelationshipRoot();
+    if (sequence === searchSequence && kind === 'relationships') renderResults();
+    return;
+  }
   const type = activeCatalogType();
   const params = new URLSearchParams({ q: $('search').value, kind, type });
   const result = type ? await api(`/api/search?${params}`) : { total: 0, items: [] };
@@ -612,6 +648,14 @@ async function runSearch() {
 }
 
 function renderResults() {
+  if (kind === 'relationships') {
+    if (!$('search').value.trim() && relationshipTreeRendered) return;
+    renderRelationshipTree();
+    // Keep expanded branches mounted while polling records newly loaded details.
+    relationshipTreeRendered = !$('search').value.trim() && !!relationshipRoot;
+    return;
+  }
+  relationshipTreeRendered = false;
   const fragment = document.createDocumentFragment();
   const visible = favoriteOnly ? items.filter(item => favorites.has(item.id)) : items;
   for (const entry of visible) {
@@ -641,6 +685,166 @@ function renderResults() {
     fragment.append(empty);
   }
   $('results').replaceChildren(fragment);
+}
+
+function relationshipKey() {
+  const selection = state?.selection;
+  return selection ? JSON.stringify([selection.server, selection.repository, selection.model, selection.modelId]) : '';
+}
+
+async function loadRelationshipRoot() {
+  if (relationshipRoot) return relationshipRoot;
+  if (!relationshipRootPromise) {
+    relationshipRootPromise = (async () => {
+      const { items: models } = await api('/api/search?type=Model');
+      if (models.length !== 1) throw new Error('Koreň modelu Relationships sa nepodarilo jednoznačne nájsť.');
+      const result = await api(`/api/item/${encodeURIComponent(models[0].id)}`);
+      relationshipRoot = result;
+      return result;
+    })();
+    relationshipRootPromise.catch(() => { relationshipRootPromise = null; });
+  }
+  return relationshipRootPromise;
+}
+
+function relationshipObjectButton(entry, onClick) {
+  const button = document.createElement('button');
+  button.className = 'relationship-object';
+  button.type = 'button';
+  button.textContent = entry.name || '(bez názvu)';
+  button.title = `${entry.type} · ${entry.path}`;
+  if (onClick) button.addEventListener('click', onClick);
+  return button;
+}
+
+function renderRelationshipCategories(categories, autoSelect = false) {
+  const active = categories.find(category => category.name === relationshipCategory);
+  if (!active || autoSelect && !active.items.length && categories.some(category => category.items.length)) {
+    const selected = categories.find(category => category.name === 'Requirements' && category.items.length) ??
+      categories.find(category => category.items.length) ?? categories[0];
+    relationshipCategory = selected?.name ?? '';
+  }
+  const group = $('relationship-categories');
+  group.replaceChildren(...categories.map(category => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.value = category.name;
+    button.textContent = `${category.name} (${category.items.length})`;
+    button.title = category.name;
+    button.setAttribute('aria-pressed', String(category.name === relationshipCategory));
+    return button;
+  }));
+  return categories.find(category => category.name === relationshipCategory);
+}
+
+function relationshipNode(entry, ancestors) {
+  const node = document.createElement('div');
+  node.className = 'relationship-node';
+  const isDiagram = /\bdiagram$/i.test(entry.type);
+  const row = document.createElement('div');
+  row.className = 'relationship-row';
+  const toggle = document.createElement(isDiagram ? 'span' : 'button');
+  toggle.className = isDiagram ? 'relationship-toggle-placeholder' : 'relationship-toggle';
+  if (!isDiagram) {
+    toggle.type = 'button';
+    toggle.textContent = '›';
+    toggle.title = 'Zobraziť podstrom a prepojenia';
+    toggle.setAttribute('aria-label', `Rozbaliť ${entry.name}`);
+    toggle.setAttribute('aria-expanded', 'false');
+  } else {
+    toggle.setAttribute('aria-hidden', 'true');
+  }
+  const children = document.createElement('div');
+  children.className = 'relationship-children';
+  children.hidden = true;
+  let loaded = false;
+  let loading = null;
+  const nextAncestors = new Set(ancestors);
+  nextAncestors.add(entry.id);
+  const setExpanded = async expanded => {
+    if (!expanded) {
+      children.hidden = true;
+      toggle.textContent = '›';
+      toggle.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    if (!loaded) {
+      if (!loading) loading = (async () => {
+        const { detail } = await api(`/api/item/${encodeURIComponent(entry.id)}`);
+        const content = groupRelationshipChildren(detail.relations, nextAncestors);
+        const fragment = document.createDocumentFragment();
+        for (const child of content.direct) fragment.append(relationshipNode(child, nextAncestors));
+        for (const group of content.groups) {
+          const folder = document.createElement('details');
+          folder.className = 'relationship-folder';
+          const summary = document.createElement('summary');
+          summary.textContent = `${group.name} (${group.items.length})`;
+          folder.append(summary);
+          for (const child of group.items) folder.append(relationshipNode(child, nextAncestors));
+          fragment.append(folder);
+        }
+        if (!fragment.childNodes.length) {
+          const empty = document.createElement('span');
+          empty.className = 'relationship-empty';
+          empty.textContent = 'Bez ďalších položiek';
+          fragment.append(empty);
+        }
+        children.replaceChildren(fragment);
+        loaded = true;
+      })().finally(() => { loading = null; });
+      await loading;
+    }
+    children.hidden = false;
+    toggle.textContent = '⌄';
+    toggle.setAttribute('aria-expanded', 'true');
+  };
+  if (isDiagram) {
+    row.append(toggle, relationshipObjectButton(entry, handle(() => openDetail(entry.id, entry), 'error')));
+    node.append(row);
+  } else {
+    toggle.addEventListener('click', handle(() => setExpanded(children.hidden), 'error'));
+    row.append(toggle, relationshipObjectButton(entry, handle(() => setExpanded(true), 'error')));
+    node.append(row, children);
+  }
+  return node;
+}
+
+function renderRelationshipTree() {
+  const query = $('search').value.trim();
+  const tree = document.createElement('div');
+  tree.className = 'relationship-tree';
+  if (query) {
+    const categories = groupRelationshipCategories(items.map(item => ({ item })));
+    const selected = renderRelationshipCategories(categories, true);
+    for (const entry of selected?.items ?? []) tree.append(relationshipNode(entry, new Set()));
+    if (!selected?.items.length) {
+      const empty = document.createElement('p');
+      empty.className = 'empty-list';
+      empty.textContent = 'V strome sa nenašli žiadne položky.';
+      tree.append(empty);
+    }
+    $('results').replaceChildren(tree);
+    return;
+  }
+  const root = relationshipRoot;
+  if (!root) {
+    $('relationship-categories').replaceChildren();
+    const loading = document.createElement('p');
+    loading.className = 'empty-list';
+    loading.textContent = state?.selection ? 'Načítavam strom Relationships…' : 'Vyber model';
+    tree.append(loading);
+    $('results').replaceChildren(tree);
+    return;
+  }
+  const selected = renderRelationshipCategories(groupRelationshipCategories(root.detail.relations));
+  for (const entry of selected?.items ?? []) tree.append(relationshipNode(entry, new Set([root.entry.id])));
+  if (!selected?.items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-list';
+    empty.textContent = 'V tejto oblasti nie sú žiadne položky.';
+    tree.append(empty);
+  }
+  $('results').replaceChildren(tree);
 }
 
 async function relatedClassDiagrams(relations,current) {
@@ -1449,11 +1653,23 @@ $('diagram-types').addEventListener('click', handle(event => {
   for (const item of $('diagram-types').children) item.setAttribute('aria-pressed', String(item === button));
   return runSearch();
 }));
+$('relationship-categories').addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button || button.value === relationshipCategory) return;
+  relationshipCategory = button.value;
+  relationshipTreeRendered = false;
+  renderResults();
+});
 for (const button of document.querySelectorAll('[data-kind]')) {
   button.addEventListener('click', handle(async () => {
     kind = button.dataset.kind;
     preferredType = kind === 'diagrams' ? defaultDiagramType : '';
     renderState();
+    if (kind === 'relationships') {
+      items = [];
+      await runSearch();
+      return;
+    }
     await runSearch();
   }));
 }
@@ -1478,22 +1694,29 @@ function updateDiagramSearch(view, input, matches) {
   for (const button of input.closest('.diagram-toolbar').querySelectorAll('[data-search-direction]')) button.disabled = !count;
 }
 function setupDiagramSearch(view, input, matches) {
-  const toggle = input.closest('.diagram-toolbar').querySelector('.operations-toggle');
-  const checkbox = toggle.querySelector('input');
-  const operationsKey = 'select-reader:show-operations';
+  const toggles = [
+    { selector: '.associated-attributes-toggle', key: 'select-reader:show-associated-attributes', property: 'showAssociatedAttributes' },
+    { selector: '.operations-toggle', key: 'select-reader:show-operations', property: 'showOperations' },
+  ].map(({ selector, key, property }) => {
+    const toggle = input.closest('.diagram-toolbar').querySelector(selector);
+    return { toggle, checkbox: toggle.querySelector('input'), key, property };
+  });
   view.container.addEventListener('diagramrender', () => {
-    toggle.hidden = view.data?.uml?.kind !== 'class';
-    if (!toggle.hidden) {
-      checkbox.checked = localStorage.getItem(operationsKey) !== 'false';
-      view.showOperations = checkbox.checked;
+    for (const { toggle, checkbox, key, property } of toggles) {
+      toggle.hidden = view.data?.uml?.kind !== 'class';
+      if (!toggle.hidden) {
+        checkbox.checked = localStorage.getItem(key) !== 'false';
+        view[property] = checkbox.checked;
+      }
     }
   });
-  checkbox.addEventListener('change', () => {
-    if (view.data?.uml?.kind !== 'class') return;
-    localStorage.setItem(operationsKey,String(checkbox.checked));
-    view.render(view.data);
-    updateDiagramSearch(view,input,matches);
-  });
+  for (const { checkbox, key } of toggles)
+    checkbox.addEventListener('change', () => {
+      if (view.data?.uml?.kind !== 'class') return;
+      localStorage.setItem(key,String(checkbox.checked));
+      view.render(view.data);
+      updateDiagramSearch(view,input,matches);
+    });
   const move = direction => {
     const result = view.nextMatch(direction);
     if (result) matches.textContent = `${result.index} / ${result.total}`;
@@ -1528,9 +1751,16 @@ document.addEventListener('keydown', event => {
   }
 });
 poll();
-api('/api/update').then(({available, current}) => {
-  if (current) $('app-version').textContent = `v${current}`;
-  if (!available) return;
-  $('release-version').textContent = available;
-  $('release-notice').hidden = false;
-}).catch(error => console.warn('Dostupnosť novej verzie sa nepodarilo overiť.', error));
+async function refreshReleaseNotice() {
+  try {
+    const {available, current} = await api('/api/update');
+    if (current) $('app-version').textContent = `v${current}`;
+    if (available) $('release-version').textContent = available;
+    $('release-notice').hidden = !available;
+  } catch (error) {
+    console.warn('Dostupnosť novej verzie sa nepodarilo overiť.', error);
+  } finally {
+    setTimeout(refreshReleaseNotice, 60 * 60 * 1000);
+  }
+}
+refreshReleaseNotice();

@@ -273,7 +273,7 @@ export async function checkRelease(currentVersion, fetchRelease = fetch) {
 export function createServer(reader, cache, {
   port = 4317, directList = listDatastores, prepareLogin = prepareAuthentication, checkLogin = verifyCredentials,
   identityProvider = currentWindowsIdentity, windowsConnect = authenticateWindowsShare, logger = console,
-  directModels = listModels,
+  directModels = listModels, releaseProvider = checkRelease,
   nativeCatalog = loadNativeCatalog, nativeDetail = loadNativeDetail,
   markdownExport = new ExportJob(path.join(root, 'exports')),
   folderPicker = chooseExportFolder, folderOpener = openExportFolder,
@@ -281,7 +281,7 @@ export function createServer(reader, cache, {
 } = {}) {
   const views = new Set();
   let packageInfo;
-  let releaseCheck;
+  let releaseCheck, nextReleaseCheck = 0;
   let idleTimer, ending = false;
   const finish = command => {
     ending = true;
@@ -323,7 +323,10 @@ export function createServer(reader, cache, {
         if (url.pathname === '/api/update') {
           packageInfo ??= readFile(path.join(root, 'package.json'), 'utf8')
             .then(text => JSON.parse(text));
-          releaseCheck ??= packageInfo.then(info => checkRelease(info.version));
+          if (!releaseCheck || Date.now() >= nextReleaseCheck) {
+            nextReleaseCheck = Date.now() + 60 * 60 * 1000;
+            releaseCheck = packageInfo.then(info => releaseProvider(info.version));
+          }
           return json(response, 200, { available: await releaseCheck, current: (await packageInfo).version });
         }
         if (url.pathname === '/api/health') return json(response, 200, { app: 'select-architect-reader', version: 2, transport: 'direct-tcp' });
@@ -348,12 +351,12 @@ export function createServer(reader, cache, {
         if (url.pathname === '/api/search') {
           const type = url.searchParams.get('type');
           const kind = url.searchParams.get('kind') ?? '';
-          if (!type?.trim()) return json(response, 400, { error: 'Vyber konkrétny typ objektu.' });
+          if (!type?.trim() && kind !== 'relationships') return json(response, 400, { error: 'Vyber konkrétny typ objektu.' });
           const offset = Number(url.searchParams.get('offset') ?? 0);
           if (!Number.isSafeInteger(offset) || offset < 0) return json(response, 400, { error: 'Neplatné stránkovanie.' });
           return json(response, 200, search(reader.entries, reader.details, {
-            query: url.searchParams.get('q') ?? '', kind,
-            type: kind === 'diagrams' && type === '*' ? '' : type, offset, limit: Infinity,
+            query: url.searchParams.get('q') ?? '', kind: kind === 'relationships' ? '' : kind,
+            type: kind === 'diagrams' && type === '*' ? '' : type ?? '', offset, limit: Infinity,
           }));
         }
         if (url.pathname.startsWith('/api/item/')) {
@@ -364,7 +367,7 @@ export function createServer(reader, cache, {
         const assets = {
           '/': ['index.html', 'text/html'], '/app.mjs': ['app.mjs', 'text/javascript'],
           '/diagram.mjs': ['diagram.mjs', 'text/javascript'], '/style.css': ['style.css', 'text/css'],
-          '/uml.mjs': ['uml.mjs', 'text/javascript'],
+          '/uml.mjs': ['uml.mjs', 'text/javascript'], '/relationships.mjs': ['relationships.mjs', 'text/javascript'],
         };
         const asset = assets[url.pathname];
         if (asset) {

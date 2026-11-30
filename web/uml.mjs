@@ -142,7 +142,7 @@ function branchTrees(rows, edges) {
   return trees;
 }
 
-export function classLayout(data, measure = value => String(value).length * 9, symbols = []) {
+export function classLayout(data, measure = value => String(value).length * 9, symbols = [], {forceNative = false} = {}) {
   const nodes = [], groups = [];
   const fanRoutes = new Map();
   const positions = new Map();
@@ -191,29 +191,104 @@ export function classLayout(data, measure = value => String(value).length * 9, s
   let y = 55;
   const columnGap = 48, rowGap = 56;
   if (hasFrames) {
-    const minX = Math.min(...classes.map(m=>positions.get(m.id)[0])), minY = Math.min(...classes.map(m=>positions.get(m.id)[1]));
-    const degree = new Map(), numberedSources = new Set();
+    const degree = new Map(), outgoingDegree = new Map(), numberedSources = new Set();
     let numberedFan = false;
     for (const edge of data.edges ?? []) {
       const ends = edgeNodes(edge,classes);
       for (const end of ends) if (end) degree.set(end,(degree.get(end) ?? 0)+1);
       const [source,target] = ends;
+      if (source && target && source !== target)
+        outgoingDegree.set(source,(outgoingDegree.get(source) ?? 0)+1);
       if (source && target && source !== target && Number.isFinite(branchNumber(edge))) {
         if (numberedSources.has(source)) numberedFan = true;
         numberedSources.add(source);
       }
     }
-    if (!numberedFan && Math.max(0,...degree.values()) < 8 && namespaces.length === 1) {
-      const project = ([x,y]) => [30+(x-minX)*nativeScale,30+(y-minY)*nativeScale];
+    const savedRouteCount = (data.edges ?? []).filter(edge => fields.get(edge.id)?.Waypoints?.trim()).length;
+    const hasMostlySavedRoutes = savedRouteCount >= Math.ceil((data.edges?.length ?? 0) / 2);
+    const hasDenseFanout = Math.max(0,...outgoingDegree.values()) >= 8;
+    // CDClass positions are local to the package *presentation*, not the semantic namespace.
+    // Association waypoints, including cross-package ones, are in diagram coordinates.
+    const parents = new Map(symbols.filter(s=>fields.get(s.id)?.Type==='CD::Class').map(s=>[
+      s.id,s.relations?.find(r=>r.role==='_Ent2_CDClass_To_CDPackage')?.item.id]));
+    const frames = new Map(symbols.filter(s=>s.fields?.Type==='CD::Package' && positions.has(s.id) &&
+      Number(s.fields.Width)>0 && Number(s.fields.Height)>0).map(s=>[s.id,s]));
+    const framed = !forceNative && !numberedFan && classes.some(c=>parents.get(c.id)) &&
+      classes.every(c=>!parents.get(c.id) || frames.has(parents.get(c.id)));
+    if (framed) for (const c of classes) {
+      const origin = positions.get(parents.get(c.id));
+      if (origin) positions.set(c.id,positions.get(c.id).map((v,i)=>v+origin[i]));
+    }
+    const origins = [...classes,...(framed ? frames.values() : [])].map(m=>positions.get(m.id));
+    const minX = Math.min(...origins.map(p=>p[0])), minY = Math.min(...origins.map(p=>p[1]));
+    if (!framed && !numberedFan && !hasDenseFanout && hasMostlySavedRoutes && namespaces.length > 1 && !forceNative) {
+      const nodes = [], nativeGroups = [], projects = new Map(), nativeFanRoutes = new Map();
+      let top = 0, width = 0;
+      for (const {namespace,members} of sections) {
+        const edges = (data.edges ?? []).filter(edge => {
+          if (!edge.ends && !edge.symbolIds) return false;
+          const ends = edgeNodes(edge,members);
+          return ends.length===2 && ends.every(Boolean);
+        });
+        const local = classLayout({classes:members,edges},measure,symbols,{forceNative:true});
+        const offset = top;
+        const placed = local.nodes.map(node=>({...node,y:node.y+offset}));
+        nodes.push(...placed);
+        for (const [edge,path] of local.fanRoutes)
+          nativeFanRoutes.set(edge,path.map(([x,y])=>[x,y+offset]));
+        projects.set(namespace,{project:local.project,offset});
+        const right = Math.max(...placed.map(node=>node.x+node.width));
+        const bottom = Math.max(...placed.map(node=>node.y+node.height));
+        if (namespace) nativeGroups.push({name:namespace,x:10,y:top,width:right+20,height:bottom-top+20});
+        width = Math.max(width,right+40);
+        top = bottom+50;
+      }
+      const project = (point,a,b,fraction=.5) => {
+        if (!a || !b || a.namespace!==b.namespace) return;
+        const group = projects.get(a.namespace);
+        if (!group?.project) return;
+        const localPoint = group.project(point,{...a,y:a.y-group.offset},{...b,y:b.y-group.offset},fraction);
+        return [localPoint[0],localPoint[1]+group.offset];
+      };
+      return {nodes,groups:nativeGroups,fanRoutes:nativeFanRoutes,width,height:top,project};
+    }
+    if (framed || ((!numberedFan || forceNative) &&
+        (forceNative || Math.max(0,...degree.values()) < 8 || hasMostlySavedRoutes) && namespaces.length === 1)) {
+      const outgoing = new Map(), incoming = new Map();
+      for (const edge of data.edges ?? []) {
+        const [source,target] = edgeNodes(edge,classes);
+        if (!source || !target || source===target) continue;
+        if (!outgoing.has(source)) outgoing.set(source,[]);
+        if (!incoming.has(target)) incoming.set(target,[]);
+        outgoing.get(source).push({edge,target});
+        incoming.get(target).push({edge,source});
+      }
+      for (const item of classes) {
+        const ports = Math.max(outgoing.get(item)?.length ?? 0,incoming.get(item)?.length ?? 0);
+        if (ports >= 8) widths.set(item,Math.max(widths.get(item),(ports+1)*12+16));
+      }
+      const scalePoint = ([x,y]) => [30+(x-minX)*nativeScale,30+(y-minY)*nativeScale];
       const placed = classes.map(m=>{
-        const [x,y] = project(positions.get(m.id));
+        const [x,y] = scalePoint(positions.get(m.id));
         return {...m,x,y,width:widths.get(m),height:heights.get(m),memberRows:memberRows.get(m)};
       });
+      const originalPositions = new Map(placed.map(node=>[node.id,[node.x,node.y]]));
+      const project = ([x,y],a,b,fraction=.5) => {
+        const point=scalePoint([x,y]);
+        if (!a || !b) return point;
+        const [ax,ay]=originalPositions.get(a.id), [bx,by]=originalPositions.get(b.id);
+        return [point[0]+(a.x-ax)*(1-fraction)+(b.x-bx)*fraction,
+          point[1]+(a.y-ay)*(1-fraction)+(b.y-by)*fraction];
+      };
       // Make room locally rather than multiplying every native gap by the height of one class.
       const byX = [...placed].sort((a,b)=>a.x-b.x), byY = [...placed].sort((a,b)=>a.y-b.y);
       for (const [i,b] of byX.entries()) for (let j=0;j<i;j++) {
         const a = byX[j], [ax,ay] = positions.get(a.id), [bx,by] = positions.get(b.id);
-        if (bx-ax >= Number(fields.get(a.id).Width) && bx-ax >= Math.abs(by-ay) &&
+        // SA's Width may be a default, not the visible content width. Keep neighboring
+        // columns beside a tall class even when their tops are far apart.
+        const separateColumns = framed ? bx-ax >= .6*Number(fields.get(a.id).Width) :
+          bx-ax >= Number(fields.get(a.id).Width) && bx-ax >= Math.abs(by-ay);
+        if (separateColumns &&
             a.y < b.y+b.height+16 && b.y < a.y+a.height+16)
           b.x = Math.max(b.x,a.x+a.width+columnGap);
       }
@@ -222,8 +297,46 @@ export function classLayout(data, measure = value => String(value).length * 9, s
         if (a.x < b.x+b.width+16 && b.x < a.x+a.width+16 && b.y < a.y+a.height+16)
           b.y = a.y+a.height+rowGap;
       }
-      const width = Math.max(...placed.map(n=>n.x+n.width))+30, height = Math.max(...placed.map(n=>n.y+n.height))+30;
-      if (width*height <= 12*placed.reduce((a,n)=>a+n.width*n.height,0))
+      const placedById = new Map(placed.map(node=>[node.id,node]));
+      for (const [sourceItem,links] of outgoing) if (!framed && links.length >= 8) {
+        const source=placedById.get(sourceItem.id);
+        const routed=links.map(({edge,target})=>({edge,targetItem:target,target:placedById.get(target.id)}))
+          .sort((a,b)=>a.target.y-b.target.y || a.target.x-b.target.x);
+        routed.forEach(({edge,targetItem,target},index)=>{
+          const targets=incoming.get(targetItem), arrival=targets.findIndex(item=>item.edge===edge);
+          const startX=source.x+source.width*(index+1)/(links.length+1);
+          const endX=target.x+target.width*(arrival+1)/(targets.length+1);
+          const aligned=Math.max(source.y,target.y)<Math.min(source.y+source.height,target.y+target.height)+16;
+          if (aligned) {
+            const right=target.x+target.width/2>=source.x+source.width/2;
+            const start=[right?source.x+source.width:source.x,
+              source.y+source.height*(index+1)/(links.length+1)];
+            const end=[right?target.x:target.x+target.width,
+              target.y+target.height*(arrival+1)/(targets.length+1)];
+            const lane=(start[0]+end[0])/2+(index-(links.length-1)/2)*12;
+            fanRoutes.set(edge,[start,[lane,start[1]],[lane,end[1]],end]);
+          } else {
+            const down=target.y>source.y;
+            const start=[startX,down?source.y+source.height:source.y];
+            const end=[endX,down?target.y:target.y+target.height];
+            const step=Math.min(12,Math.max(2,(Math.abs(end[1]-start[1])-8)/(links.length+1)));
+            const lane=(start[1]+end[1])/2+(down?1:-1)*(index-(links.length-1)/2)*step;
+            fanRoutes.set(edge,[start,[start[0],lane],[end[0],lane],end]);
+          }
+        });
+      }
+      if (framed) for (const frame of frames.values()) {
+        const [x,y] = scalePoint(positions.get(frame.id));
+        const members = placed.filter(n=>parents.get(n.id)===frame.id);
+        const top = Math.min(y,...members.map(n=>n.y-30));
+        const right = Math.max(x+Number(frame.fields.Width)*nativeScale,...members.map(n=>n.x+n.width+10));
+        const bottom = Math.max(y+Number(frame.fields.Height)*nativeScale,...members.map(n=>n.y+n.height+10));
+        groups.push({name:frame.target?.name ?? frame.fields.Name,x,y:top,width:right-x,height:bottom-top});
+      }
+      const bounds = [...placed,...groups];
+      const width = Math.max(...bounds.map(n=>n.x+n.width))+30, height = Math.max(...bounds.map(n=>n.y+n.height))+30;
+      if (framed) return {nodes:placed,groups,fanRoutes,width,height,project,framed};
+      if (forceNative || hasMostlySavedRoutes || width*height <= 12*placed.reduce((a,n)=>a+n.width*n.height,0))
         return {nodes:placed,groups,fanRoutes,width,height,project};
     }
   }
@@ -380,18 +493,52 @@ function memberLabel(member, operation, signature) {
   return `${member.name}${signature ? `(${member.parameters.join(', ')})${member.type ? `: ${member.type}` : ''}` : '()'}`;
 }
 
+const attributeVisibilityFields = {
+  0: 'ViewPrivateAttributes',
+  1: 'ViewProtectedAttributes',
+  2: 'ViewPackagedAttributes',
+  3: 'ViewPublicAttributes',
+};
+
 // A shared vertical span allows side-to-side ports, even when the tops differ.
 // A stored bend can also join the side of one class to the top/bottom of another.
 function nativeRoute(a,b,waypoints,project) {
   if (a===b) return;
   const coords = waypoints?.trim().split(/\s+/).map(Number);
-  const bend = coords?.length===2 && coords.every(Number.isFinite) ? project(coords) : [];
-  const [x,y] = bend;
-  const within = (v,start,size) => v >= start+4 && v <= start+size-4;
-  const port = n => within(y,n.y,n.height) && (x<n.x || x>n.x+n.width) ? [x<n.x?n.x:n.x+n.width,y] :
-    within(x,n.x,n.width) && (y<n.y || y>n.y+n.height) ? [x,y<n.y?n.y:n.y+n.height] : null;
-  const p = port(a), q = port(b);
-  if (p && q) return [p,bend,q];
+  if (coords?.length >= 2 && coords.length % 2 === 0 && coords.every(Number.isFinite)) {
+    const points = Array.from({length:coords.length/2},(_,i)=>
+      project(coords.slice(i*2,i*2+2),a,b,(i+1)/(coords.length/2+1)));
+    if (points.some(point=>!point || !point.every(Number.isFinite))) return;
+    const distance = (node,[x,y]) => Math.max(node.x-x,0,x-node.x-node.width) +
+      Math.max(node.y-y,0,y-node.y-node.height);
+    if (distance(a,points[0])+distance(b,points.at(-1)) >
+        distance(a,points.at(-1))+distance(b,points[0])) points.reverse();
+    const port = (node,[x,y]) => {
+      const dx=x-(node.x+node.width/2), dy=y-(node.y+node.height/2);
+      if (Math.abs(dx)-node.width/2>=Math.abs(dy)-node.height/2) return {
+        point:[dx<0?node.x:node.x+node.width,Math.max(node.y+4,Math.min(node.y+node.height-4,y))],
+        horizontal:true,
+      };
+      return {
+        point:[Math.max(node.x+4,Math.min(node.x+node.width-4,x)),dy<0?node.y:node.y+node.height],
+        horizontal:false,
+      };
+    };
+    const start=port(a,points[0]), end=port(b,points.at(-1)), path=[start.point];
+    const append=(point,horizontal) => {
+      const last=path.at(-1);
+      if (last[0]!==point[0] && last[1]!==point[1])
+        path.push(horizontal?[point[0],last[1]]:[last[0],point[1]]);
+      path.push(point);
+    };
+    append(points[0],start.horizontal);
+    for (let i=1;i<points.length;i++) {
+      const previous=points[i-1], point=points[i];
+      append(point,Math.abs(point[0]-previous[0])>=Math.abs(point[1]-previous[1]));
+    }
+    append(end.point,!end.horizontal);
+    return path;
+  }
   const top = Math.max(a.y,b.y), bottom = Math.min(a.y+a.height,b.y+b.height);
   if (bottom-top >= 8 && (a.x+a.width <= b.x || b.x+b.width <= a.x)) {
     const lane = (top+bottom)/2;
@@ -404,8 +551,8 @@ function nativeRoute(a,b,waypoints,project) {
   }
 }
 
-export function classRoute(a, b, boxes, used = [], gutters = [], preferred, keepPorts = false) {
-  let best, bestCost = Infinity, bestConflicts = Infinity;
+export function classRoute(a, b, boxes, used = [], gutters = [], preferred, keepPorts = false, framed = false) {
+  let best, bestCost = Infinity, bestConflicts = Infinity, bestOverlap = Infinity;
   const cx = n => n.x + n.width / 2, cy = n => n.y + n.height / 2;
   const length = (p,q) => Math.abs(p[0]-q[0]) + Math.abs(p[1]-q[1]);
   const consider = (...raw) => {
@@ -417,7 +564,7 @@ export function classRoute(a, b, boxes, used = [], gutters = [], preferred, keep
           (prev[0]===point[0] || prev[1]===point[1])) path.pop();
       path.push(point);
     }
-    let cost = 12 * path.length, conflicts = 0;
+    let cost = 12 * path.length, conflicts = 0, overlap = 0;
     for (let i=1; i<path.length; i++) {
       const p = path[i-1], q = path[i];
       const x = Math.min(p[0],q[0]), X = Math.max(p[0],q[0]);
@@ -431,25 +578,68 @@ export function classRoute(a, b, boxes, used = [], gutters = [], preferred, keep
       for (const [r,s] of used) {
         const loX = Math.min(r[0],s[0]), hiX = Math.max(r[0],s[0]);
         const loY = Math.min(r[1],s[1]), hiY = Math.max(r[1],s[1]);
-        if (x===X && loX===hiX ? x===loX && Math.min(Y,hiY)>Math.max(y,loY) :
-            y===Y && loY===hiY ? y===loY && Math.min(X,hiX)>Math.max(x,loX) :
-            X>=loX && x<=hiX && Y>=loY && y<=hiY &&
-              ![p,q].some(t => !length(t,r) || !length(t,s))) conflicts++;
+        if (x===X && loX===hiX && x===loX) {
+          const shared = Math.min(Y,hiY)-Math.max(y,loY);
+          if (shared>0) { conflicts++; overlap+=shared; }
+        } else if (y===Y && loY===hiY && y===loY) {
+          const shared = Math.min(X,hiX)-Math.max(x,loX);
+          if (shared>0) { conflicts++; overlap+=shared; }
+        } else if (X>=loX && x<=hiX && Y>=loY && y<=hiY &&
+            ![p,q].some(t => !length(t,r) || !length(t,s))) conflicts++;
       }
-      if (conflicts > bestConflicts) return;
+      if (overlap > bestOverlap || (overlap===bestOverlap && conflicts>bestConflicts)) return;
       cost += length(p,q);
     }
-    if (conflicts < bestConflicts || (conflicts === bestConflicts && cost < bestCost)) {
-      best = path; bestCost = cost; bestConflicts = conflicts;
+    if (overlap < bestOverlap || (overlap===bestOverlap &&
+        (conflicts<bestConflicts || (conflicts===bestConflicts && cost<bestCost)))) {
+      best = path; bestCost = cost; bestConflicts = conflicts; bestOverlap = overlap;
     }
   };
   if (preferred) consider(...preferred);
-  if (best && (keepPorts || !bestConflicts || (a !== b && a.y === b.y && preferred?.[0][1] === a.y+a.height))) {
+  if (framed && a!==b && (!best || bestOverlap) && (a.x+a.width<=b.x || b.x+b.width<=a.x)) {
+    const right = a.x < b.x, ax = right ? a.x+a.width : a.x, bx = right ? b.x : b.x+b.width;
+    const top = Math.max(a.y,b.y)+6, bottom = Math.min(a.y+a.height,b.y+b.height)-6;
+    for (let y=top; y<=bottom; y+=12) consider([ax,y],[bx,y]);
+    // A tall class can also leave horizontally towards a shorter class above/below a bend.
+    for (const [hub,peer,hx,px,reverse] of [[a,b,ax,bx,false],[b,a,bx,ax,true]]) {
+      if (hub.height<=peer.height) continue;
+      for (let y=hub.y+10; y<hub.y+hub.height-6; y+=16) {
+        const peerY = Math.max(peer.y+6,Math.min(peer.y+peer.height-6,y));
+        const path = [[hx,y],[(hx+px)/2,y],[(hx+px)/2,peerY],[px,peerY]];
+        consider(...(reverse ? path.reverse() : path));
+        if (y>=peer.y && y<=peer.y+peer.height) continue;
+        const endY = y<peer.y ? peer.y : peer.y+peer.height;
+        const bend = [[hx,y],[cx(peer),y],[cx(peer),endY]];
+        consider(...(reverse ? bend.reverse() : bend));
+      }
+    }
+  }
+  if (best && bestOverlap===0 && (framed || keepPorts || !bestConflicts ||
+      (a !== b && a.y === b.y && preferred?.[0][1] === a.y+a.height))) {
     // Keep reserved tracks even when a shorter generic path exists.
   } else if (a === b) {
     for (const sign of [1,-1]) {
       const x = a.x + (sign===1 ? a.width : 0), y = a.y+a.height/3, Y = a.y+a.height*2/3;
       consider([x,y],[x+20*sign,y],[x+20*sign,Y],[x,Y]);
+    }
+  } else if (keepPorts && preferred) {
+    const start = preferred[0], end = preferred.at(-1), down = cy(b) >= cy(a);
+    const minX = Math.min(...boxes.map(n=>n.x)), maxX = Math.max(...boxes.map(n=>n.x+n.width));
+    const lanes = new Set([a.x-16,a.x+a.width+16,b.x-16,b.x+b.width+16,...gutters,minX-16,maxX+16]);
+    const outerTracks = Math.min(16,Math.ceil(used.length/8)+1);
+    for (let i=1;i<=outerTracks;i++) {
+      lanes.add(minX-16-i*12);
+      lanes.add(maxX+16+i*12);
+    }
+    for (const gap of [12,24]) {
+      for (let track=0;track<=outerTracks;track++) {
+        const offset = track*12;
+        const startLane = start[1]+(down?gap+offset:-gap-offset);
+        const endLane = end[1]+(down?-gap-offset:gap+offset);
+        consider(start,[start[0],startLane],[end[0],startLane],end);
+        for (const lane of lanes)
+          consider(start,[start[0],startLane],[lane,startLane],[lane,endLane],[end[0],endLane],end);
+      }
     }
   } else {
     const right = cx(b) >= cx(a), down = cy(b) >= cy(a);
@@ -459,14 +649,42 @@ export function classRoute(a, b, boxes, used = [], gutters = [], preferred, keep
     const port = (n,other) => cx(n) + Math.max(-n.width/4,Math.min(n.width/4,(cx(other)-cx(n))/2));
     const x = port(a,b), X = port(b,a);
     const y = a.y+(down?a.height:0), Y = b.y+(down?0:b.height);
-    for (const lane of [(y+Y)/2,y+(down?16:-16),Y+(down?-16:16)]) {
-      consider([x,y],[x,lane],[X,lane],[X,Y]);
+    const ports = (n,base) => {
+      const count = Math.min(64,Math.max(1,Math.floor((n.width-16)/12)+1));
+      const slots = Array.from({length:count},(_,i) =>
+        n.x+8+(count===1 ? (n.width-16)/2 : (n.width-16)*i/(count-1)));
+      return [...new Set([base,...slots].map(value =>
+        Math.max(n.x+4,Math.min(n.x+n.width-4,value))))].sort((u,v)=>Math.abs(u-base)-Math.abs(v-base));
+    };
+    const startY = keepPorts && preferred ? preferred[0][1] : y;
+    const endY = keepPorts && preferred ? preferred.at(-1)[1] : Y;
+    const startPorts = keepPorts && preferred ? [preferred[0][0]] : ports(a,x);
+    const endPorts = keepPorts && preferred ? [preferred.at(-1)[0]] : ports(b,X);
+    const portPairs = startPorts.slice(0,40).flatMap(startX =>
+      endPorts.slice(0,40).map(endX=>[startX,endX]));
+    const baseLanes = [(startY+endY)/2,startY+(down?16:-16),endY+(down?-16:16)];
+    const laneTracks = Math.min(8,Math.ceil(used.length/16));
+    const extendedLanes = new Set(baseLanes);
+    for (let track=1;track<=laneTracks;track++) for (const lane of baseLanes) {
+      extendedLanes.add(lane-track*12);
+      extendedLanes.add(lane+track*12);
+    }
+    for (const [index,[startX,endX]] of portPairs.entries()) {
+      const lanes = index===0 ? extendedLanes : baseLanes;
+      for (const lane of lanes) {
+        consider([startX,startY],[startX,lane],[endX,lane],[endX,endY]);
+      }
     }
     consider([x,y],[x,sideB[1]],sideB);
     // Every class row has a free gutter above it. Join two such gutters via
     // a nearby column gap, or via the outside of the diagram for long edges.
-    const lanes = new Set([a.x-16,a.x+a.width+16,b.x-16,b.x+b.width+16,...gutters,
-      Math.min(...boxes.map(n=>n.x))-16,Math.max(...boxes.map(n=>n.x+n.width))+16]);
+    const minX = Math.min(...boxes.map(n=>n.x)), maxX = Math.max(...boxes.map(n=>n.x+n.width));
+    const lanes = new Set([a.x-16,a.x+a.width+16,b.x-16,b.x+b.width+16,...gutters,minX-16,maxX+16]);
+    const outerTracks = Math.min(16,Math.ceil(used.length/8)+1);
+    for (let i=1;i<=outerTracks;i++) {
+      lanes.add(minX-16-i*12);
+      lanes.add(maxX+16+i*12);
+    }
     for (const gap of [12,24]) {
       const topA = a.y-gap, topB = b.y-gap;
       if (topA === topB) consider([x,a.y],[x,topA],[X,topB],[X,b.y]);
@@ -483,9 +701,86 @@ export function classRoute(a, b, boxes, used = [], gutters = [], preferred, keep
       consider([cx(a),yA],[cx(a),lane],[cx(b),lane],[cx(b),yB]);
     }
   }
+  if (!best && keepPorts && preferred && a !== b) {
+    const down = cy(b)>=cy(a), startY = down?a.y+a.height:a.y, endY = down?b.y:b.y+b.height;
+    const ports = n => Array.from({length:9},(_,i)=>n.x+4+(n.width-8)*i/8);
+    const lanes = new Set(boxes.flatMap(box=>[box.y-16,box.y+box.height+16]));
+    for (const lane of lanes) for (const startX of ports(a)) for (const endX of ports(b))
+      consider([startX,startY],[startX,lane],[endX,lane],[endX,endY]);
+  }
+  // Expanded members can block every one- or two-gutter route in a native layout.
+  // Walk the free grid along box margins only if the usual routes all failed.
+  if (!best && framed && a!==b) {
+    const axis = values=>[...new Set(values)].sort((u,v)=>u-v);
+    const xs=axis([cx(a),cx(b),...boxes.flatMap(n=>[n.x-8,n.x+n.width+8])]);
+    const ys=axis([cy(a),cy(b),...boxes.flatMap(n=>[n.y-8,n.y+n.height+8])]);
+    const ports=n=>[[[cx(n),n.y-8],[cx(n),n.y]],[[cx(n),n.y+n.height+8],[cx(n),n.y+n.height]],
+      [[n.x-8,cy(n)],[n.x,cy(n)]],[[n.x+n.width+8,cy(n)],[n.x+n.width,cy(n)]]];
+    const key=([x,y])=>ys.indexOf(y)*xs.length+xs.indexOf(x);
+    const point=k=>[xs[k%xs.length],ys[Math.floor(k/xs.length)]];
+    const starts=new Map(ports(a).map(([p,port])=>[key(p),port]));
+    const ends=new Map(ports(b).map(([p,port])=>[key(p),port]));
+    const queue=[...starts.keys()], previous=new Map(queue.map(k=>[k,-1]));
+    for (let i=0;i<queue.length && !best;i++) {
+      const k=queue[i], [x,y]=point(k);
+      if (ends.has(k)) {
+        const path=[ends.get(k)];
+        let j=k;
+        while (previous.get(j)!==-1) { path.push(point(j)); j=previous.get(j); }
+        path.push(point(j),starts.get(j));
+        consider(...path.reverse());
+      }
+      for (const next of [k-xs.length,k+xs.length,k%xs.length ? k-1 : -1,
+        k%xs.length===xs.length-1 ? -1 : k+1]) {
+        if (next<0 || next>=xs.length*ys.length || previous.has(next)) continue;
+        const [X,Y]=point(next);
+        if (boxes.some(n=>Math.max(x,X)>n.x-4 && Math.min(x,X)<n.x+n.width+4 &&
+          Math.max(y,Y)>n.y-4 && Math.min(y,Y)<n.y+n.height+4)) continue;
+        previous.set(next,k); queue.push(next);
+      }
+    }
+  }
   if (!best) throw new Error('Medzi prvkami diagramu sa nenašla voľná trasa.');
-  best.slice(1).forEach((q,i) => used.push([best[i],q]));
-  return best;
+  const sharedLength = (p,q,r,s) => p[0]===q[0] && r[0]===s[0] && p[0]===r[0] ?
+    Math.max(0,Math.min(Math.max(p[1],q[1]),Math.max(r[1],s[1]))-
+      Math.max(Math.min(p[1],q[1]),Math.min(r[1],s[1]))) :
+    p[1]===q[1] && r[1]===s[1] && p[1]===r[1] ?
+      Math.max(0,Math.min(Math.max(p[0],q[0]),Math.max(r[0],s[0]))-
+        Math.max(Math.min(p[0],q[0]),Math.min(r[0],s[0]))) : 0;
+  const maxOffset = Math.min(1200,Math.max(160,...boxes.map(box=>Math.max(box.width,box.height))));
+  const offsets = Array.from({length:Math.ceil(maxOffset/8)},(_,index)=>(index+1)*8).flatMap(offset=>[-offset,offset]);
+  const route = [best[0]];
+  for (let i=1;i<best.length;i++) {
+    const p=best[i-1], q=best[i], shared=used.some(([r,s])=>sharedLength(p,q,r,s)>6);
+    let detour;
+    if (shared) {
+      const obstacles = [...used,...route.slice(1).map((point,index)=>[route[index],point])];
+      const overlap = segments => segments.reduce((total,[u,v]) =>
+        total+obstacles.reduce((sum,[r,s])=>sum+sharedLength(u,v,r,s),0),0);
+      let leastOverlap = overlap([[p,q]]);
+      for (const offset of offsets) {
+        const start = p[0]===q[0] ? [p[0]+offset,p[1]] : [p[0],p[1]+offset];
+        const end = p[0]===q[0] ? [q[0]+offset,q[1]] : [q[0],q[1]+offset];
+        const candidate = [[p,start],[start,end],[end,q]];
+        const clear = candidate.every(([u,v]) => {
+          const x=Math.min(u[0],v[0]),X=Math.max(u[0],v[0]),y=Math.min(u[1],v[1]),Y=Math.max(u[1],v[1]);
+          for (const box of boxes) {
+            const pad = (box===a && i===1) || (box===b && i===best.length-1) ? 0 : 4;
+            if (X>box.x-pad && x<box.x+box.width+pad &&
+                Y>box.y-pad && y<box.y+box.height+pad) return false;
+          }
+          return true;
+        });
+        if (!clear) continue;
+        const candidateOverlap = overlap(candidate);
+        if (candidateOverlap < leastOverlap) { detour=candidate; leastOverlap=candidateOverlap; }
+        if (!candidateOverlap) break;
+      }
+    }
+    for (const [u,v] of detour ?? [[p,q]]) if (route.at(-1)[0]!==v[0] || route.at(-1)[1]!==v[1]) route.push(v);
+  }
+  route.slice(1).forEach((q,i) => used.push([route[i],q]));
+  return route;
 }
 
 // Leave a short break at a transverse crossing, never at a port or a bend.
@@ -555,7 +850,7 @@ function classDiagram(svg, data, onOpen, symbols) {
     }
     const previous = used.length;
     const path = classRoute(...ends, boxes, used, gutters, preferred,
-      layout.fanRoutes.has(edge) && Number.isFinite(branchNumber(edge)));
+      layout.fanRoutes.has(edge) && Number.isFinite(branchNumber(edge)),layout.framed);
     const group = element('g', { class: 'symbol uml-association',role:'button',tabindex:0,
       'aria-label':[ends[0].name,edge.label,ends[1].name].filter(Boolean).join(' → ') });
     if (edge.type === 'association') associations.set(edge.id,{group,path});
@@ -578,7 +873,7 @@ function classDiagram(svg, data, onOpen, symbols) {
         const [x,y] = i ? path.at(-1) : path[0], [u,v] = i ? path.at(-2) : path[1];
         const value = endCaption(end), width = measure(value,'13px Arial');
         const candidates = [];
-        for (const distance of [0,6,12]) {
+        for (const distance of [0,12,24,36,48,60,72]) {
           if (x===u) {
             const baseline = y+(v>y ? 16+distance : -6-distance);
             candidates.push([x+6,baseline],[x-6-width,baseline]);
@@ -728,7 +1023,14 @@ function classDiagram(svg, data, onOpen, symbols) {
     svg.append(element('rect', { x, y, width, height, fill: '#fffbe8', stroke: '#c4b878' }));
     wrapped.forEach((line, index) => text(svg, line, x + 15, y + 24 + index * 20, { 'text-anchor': 'start' }));
   }
-  return { box: [left, 0, right - left, y + 20],
+  let top = 0, bottom = y + 20;
+  for (const [a,b] of used) {
+    left = Math.min(left,a[0],b[0]);
+    right = Math.max(right,a[0],b[0]);
+    top = Math.min(top,a[1],b[1]);
+    bottom = Math.max(bottom,a[1],b[1]);
+  }
+  return { box: [left, top, right - left, bottom - top],
     notice: `${data.classes.length} tried · ${data.edges.length} vzťahov · atribúty, operácie, roly a kardinality čítané priamo z diagramu.${missing.length ? ` ${missing.length} spojení nemá zobrazené oba konce.` : ''}` };
 }
 
@@ -816,7 +1118,18 @@ function sequenceDiagram(svg, data, onOpen, options) {
 
 export function renderUml(svg, data, onOpen, options = {}) {
   if (data.kind === 'class') {
-    const visible = options.showOperations === false ? {...data,classes:data.classes.map(c=>({...c,operations:[]}))} : data;
+    const showAssociatedAttributes = options.showAssociatedAttributes !== false;
+    const symbols = new Map((options.symbols ?? []).map(symbol => [symbol.id, symbol.fields ?? {}]));
+    const visible = {...data, classes:data.classes.map(c => {
+      const fields = symbols.get(c.id) ?? {};
+      const attributes = c.attributes.filter(attribute => {
+        if (attribute.isAssociated && !showAssociatedAttributes) return false;
+        if (showAssociatedAttributes) return true;
+        const visibility = attributeVisibilityFields[attribute.access];
+        return !visibility || fields[visibility] !== 'false';
+      });
+      return {...c, attributes, operations:options.showOperations === false ? [] : c.operations};
+    })};
     return classDiagram(svg, visible, onOpen, options.symbols ?? []);
   }
   if (data.kind === 'sequence') return sequenceDiagram(svg, data, onOpen, options);

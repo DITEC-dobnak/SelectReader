@@ -37,7 +37,7 @@ export async function classDiagramData(symbols, read, orderedItems, classCache, 
       }
       const cached = classCache?.get(symbol.target.id);
       if (cached) {
-        classes.push({ ...cached, ...presentation });
+        classes.push({ ...cached, attributes: [...cached.attributes], operations: [...cached.operations], ...presentation });
         continue;
       }
       const data = await read(symbol.target);
@@ -77,7 +77,7 @@ export async function classDiagramData(symbols, read, orderedItems, classCache, 
         if (classCache.size >= 512) classCache.delete(classCache.keys().next().value);
         classCache.set(symbol.target.id, definition);
       }
-      classes.push({ ...definition, ...presentation });
+      classes.push({ ...definition, attributes: [...definition.attributes], operations: [...definition.operations], ...presentation });
     } else if (symbol.target?.nativeClass === '_Ent2_Association') {
       const data = await read(symbol.target), ends = [];
       for (const item of relationItems(data, '_Ent2_Association_To_Role')) {
@@ -85,7 +85,7 @@ export async function classDiagramData(symbols, read, orderedItems, classCache, 
         const target = relationItems(role, '_Ent2_Role_To_Class')[0];
         const end = role.attributes.AssociationEnd;
         if (!target || !['0', '1'].includes(end)) throw new Error('Association end has no verified class or direction.');
-        ends.push({ end: Number(end), classId: target.id, name: item.name,
+        ends.push({ end: Number(end), classId: target.id, name: item.name, target: item, access: role.attributes.Access,
           multiplicity: data.attributes[end === '0' ? 'StartMultiplicityUML' : 'EndMultiplicityUML'] ?? '' });
       }
       if (ends.length !== 2 || new Set(ends.map(end => end.end)).size !== 2)
@@ -102,6 +102,23 @@ export async function classDiagramData(symbols, read, orderedItems, classCache, 
         label: generalization ? '' : symbol.target?.name ?? '', symbolIds: [source.id, target.id], target: symbol.target });
     } else if (symbol.fields.Type === 'Note') {
       notes.push({ id: symbol.id, text: symbol.fields.Text ?? symbol.fields.Description ?? '' });
+    }
+  }
+  const classesByTarget = new Map();
+  for (const item of classes) {
+    const members = classesByTarget.get(item.target.id) ?? [];
+    members.push(item);
+    classesByTarget.set(item.target.id, members);
+  }
+  for (const edge of edges) {
+    if (edge.type !== 'association') continue;
+    for (const [index, end] of edge.ends.entries()) {
+      if (!end.name) continue;
+      const other = edge.ends[1 - index];
+      const type = classesByTarget.get(other.classId)?.[0]?.name ?? '';
+      for (const item of classesByTarget.get(end.classId) ?? []) {
+        item.attributes.push({ id: end.target.id, target: end.target, name: end.name, type, access: end.access, isAssociated: true });
+      }
     }
   }
   return { kind: 'class', classes, edges, notes };

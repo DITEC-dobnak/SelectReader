@@ -49,9 +49,11 @@
       <nav class="kinds" aria-label="Obsah modelu">
         <button data-kind="diagrams" aria-pressed="true">Diagramy <span id="diagrams-count">0</span></button>
         <button data-kind="dictionary" aria-pressed="false">Slovník <span id="dictionary-count">0</span></button>
+        <button data-kind="relationships" aria-pressed="false">Relationships</button>
       </nav>
       <div class="filters">
         <div id="diagram-types" role="group" aria-label="Typ diagramu"></div>
+        <div id="relationship-categories" role="group" aria-label="Oblasť modelu" hidden></div>
         <select id="type-filter" aria-label="Typ objektu" hidden disabled></select>
         <button id="favorites-filter" aria-pressed="false" title="Iba obľúbené">☆</button>
       </div>
@@ -85,6 +87,7 @@
             <button type="button" data-search-direction="-1" aria-label="Predchádzajúca zhoda" title="Predchádzajúca zhoda (Shift+Enter)" disabled>↑</button>
             <button type="button" data-search-direction="1" aria-label="Nasledujúca zhoda" title="Nasledujúca zhoda (Enter)" disabled>↓</button>
             <span class="top-spacer"></span>
+            <label class="associated-attributes-toggle" hidden><input type="checkbox" checked> Zobraziť skryté atribúty</label>
             <label class="operations-toggle" hidden><input type="checkbox" checked> Zobraziť operácie</label>
             <button id="zoom-out" aria-label="Oddialiť" title="Oddialiť (Ctrl −)">−</button><button id="zoom-in" aria-label="Priblížiť" title="Priblížiť (Ctrl +)">+</button><button id="fit">Celý diagram</button>
           </div>
@@ -118,6 +121,7 @@
           <button type="button" data-search-direction="-1" aria-label="Predchádzajúca zhoda" title="Predchádzajúca zhoda (Shift+Enter)" disabled>↑</button>
           <button type="button" data-search-direction="1" aria-label="Nasledujúca zhoda" title="Nasledujúca zhoda (Enter)" disabled>↓</button>
           <span class="pane-zoom">
+          <label class="associated-attributes-toggle" hidden><input type="checkbox" checked> Zobraziť skryté atribúty</label>
           <label class="operations-toggle" hidden><input type="checkbox" checked> Zobraziť operácie</label>
           <button data-command="out" aria-label="Oddialiť diagram">−</button>
           <button data-command="in" aria-label="Priblížiť diagram">+</button>
