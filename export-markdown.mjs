@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { displayedAssociationEnds } from './web/uml.mjs';
 
 const types = ['Process Hierarchy', 'Process Thread', 'BPMN', 'BMM', 'Use Case', 'Class', 'Object Collaboration',
   'Object Sequence', 'Activity', 'State', 'Entity Relationships', 'Table Relationships', 'General Graphics', 'Text'];
@@ -28,6 +29,7 @@ const escape = s => String(s ?? '').replaceAll('&', '&amp;').replaceAll('<','&lt
 const md = s => escape(s).replace(/([\\[\]*_`])/g,'\\$1');
 const cell = s => escape(s).trim().replaceAll('|','\\|').replace(/\r\n?|\n/g,'<br>');
 const mm = s => String(s ?? '').replace(/[\r\n]/g,' ').replace(/[^ \p{L}\p{N}.,:_-]/gu, c=>`#${c.codePointAt(0)};`);
+const multiplicity = s => mm(s).replaceAll('#42;', '*');
 const signature = o => `${o.name}(${o.parameters.length ? ` ${o.parameters.join(', ')} ` : ''})${o.type ? ` : ${o.type}` : ''}`;
 const stereotypes = c => [c.stereotype,...(c.custom ?? [])].filter(Boolean);
 const member = s => s.replace(/\r\n?|\n/g,' ').trim().replace(/[#{}()[\]~$*"%<>;]/g,ch=>`#${ch.charCodeAt(0)};`);
@@ -167,8 +169,14 @@ export function renderPage(p,d,ctx) {
       if(ends.length!==2||ends.some(id=>!nodes.has(id))) {add(group,`${md(e.label||s.fields.Type)} (ends not available)`);continue;}
       const [a,b]=ends.map(id=>nodes.get(id));
       const arrow={generalization:'▷',dependency:'⇢',association:'—'}[e.type];
-      add(group,`${md(a.display)} ${arrow} ${md(b.display)}${e.label?`: ${md(e.label)}`:''}`);
-      code.push(e.ends ? `    ${a.node} "${mm(e.ends[0].multiplicity)}" -- "${mm(e.ends[1].multiplicity)}" ${b.node}${e.label?` : ${mm(e.label)}`:''}` :
+      const associationEnds=displayedAssociationEnds(e);
+      const aggregate=e.aggregation ? associationEnds?.findIndex(end=>end.end===e.aggregation.end) ?? -1 : -1;
+      const label=aggregate>=0 && e.label==='Aggregates'?'':e.label;
+      const relation=aggregate<0?'--':aggregate===0?(e.aggregation.composite?'*--':'o--'):(e.aggregation.composite?'--*':'--o');
+      const cardinalities=associationEnds?.map(end=>end.multiplicity?` ${md(end.multiplicity)}`:'')??['',''];
+      const aggregation=aggregate<0?'':` (${e.aggregation.composite?'composition':'aggregation'} at ${md([a,b][aggregate].display)})`;
+      add(group,`${md(a.display)}${cardinalities[0]} ${arrow}${cardinalities[1]} ${md(b.display)}${label?`: ${md(label)}`:''}${aggregation}`);
+      code.push(associationEnds ? `    ${a.node} "${multiplicity(associationEnds[0].multiplicity)}" ${relation} "${multiplicity(associationEnds[1].multiplicity)}" ${b.node}${label?` : ${mm(label)}`:''}` :
         e.type==='generalization'?`    ${b.node} <|-- ${a.node}`:`    ${a.node} ..> ${b.node}`);
     }
     if(sections.size)lines.push('','## Elements');

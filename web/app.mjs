@@ -1,6 +1,7 @@
 import { Diagram } from './diagram.mjs';
 import { descriptionText } from './uml.mjs';
 import { groupRelationshipCategories, groupRelationshipChildren } from './relationships.mjs';
+import { searchableSelect } from './searchable-select.mjs';
 
 const $ = id => document.getElementById(id);
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
@@ -526,7 +527,7 @@ function renderExport(job) {
       : ({complete:'Export: hotovo',failed:'Export: chyba',cancelled:'Export: zastavený'})[job.phase] ?? 'Export modelu do .md';
     $('export-md').dataset.phase = job.phase;
     const status = job.phase === 'retry' ? `Export sa skúsi znova po 10 sekundách · ${job.current ?? ''}: ${job.error}`
-      : job.active ? `${phases[job.phase]} · ${job.done ?? 0}/${job.total || '…'} · ${job.current ?? ''}`
+      : job.active ? `${phases[job.phase]} · ${job.done ?? 0}/${job.total || '…'}`
       : job.phase === 'complete' ? `Hotovo: ${job.count} diagramov. Otvor ${job.path}\\index.md`
       : job.phase === 'failed' ? `Export sa nedokončil (${job.current || 'index'}): ${job.error}`
       : job.phase === 'cancelled' ? 'Export bol zastavený.' : `Model: ${state?.selection?.model ?? '—'}`;
@@ -1321,6 +1322,8 @@ function rememberModel(s) {
   if (s?.modelId) localStorage.setItem(recentKey, JSON.stringify([s, ...recentModels().filter(other => selectionKey(other) !== selectionKey(s))].slice(0, 10)));
 }
 let repositoryGeneration = 0;
+const repositorySelect = searchableSelect($('repository'));
+const modelSelect = searchableSelect($('model'));
 function showPicker() {
   $('picker-error').hidden = true;
   $('picker').showModal();
@@ -1395,6 +1398,7 @@ function populateRepositories() {
   $('repository').replaceChildren(new Option(matches.length ? 'Vyber repozitár' : 'Najprv načítaj repozitáre zo servera', ''),
     ...matches.map(repository => new Option(`${repository.name} (${repository.port})`, repository.name)));
   $('repository').disabled = !matches.length;
+  repositorySelect.refresh();
   resetModelList();
   updateAuthenticationControls();
 }
@@ -1406,6 +1410,7 @@ function resetModelList() {
   $('picker-status').textContent = '';
   $('model').replaceChildren(new Option('Najprv načítaj modely repozitára', ''));
   $('model').disabled = true;
+  modelSelect.refresh();
 }
 
 async function loadModels() {
@@ -1414,6 +1419,7 @@ async function loadModels() {
   const generation = ++modelListGeneration;
   $('model').disabled = true;
   $('model').replaceChildren(new Option('Načítavam modely…', ''));
+  modelSelect.refresh();
   $('picker-status').textContent = 'Windows pripojenie a priame čítanie modelov z databázy…';
   try {
     const result = await api('/api/models', { server, repository });
@@ -1423,11 +1429,13 @@ async function loadModels() {
     $('model').replaceChildren(new Option(result.models.length ? 'Vyber model' : 'Repozitár neobsahuje modely', ''),
       ...result.models.map(model => new Option(`${model.name} · verzia ${model.version}`, model.id)));
     $('model').disabled = !result.models.length;
+    modelSelect.refresh();
     $('windows-status').textContent = 'Windows pripojenie je overené; zoznam modelov sa prečítal priamo z databázy bez UserIdent.';
     $('picker-status').textContent = `${result.models.length} modelov za ${result.elapsedMs} ms · ${server} / ${repository} · TCP ${result.port}. Vyber model a klikni Otvoriť model.`;
   } catch (error) {
     if (generation !== modelListGeneration) return;
     $('model').replaceChildren(new Option('Načítanie modelov zlyhalo', ''));
+    modelSelect.refresh();
     $('picker-status').textContent = 'Zoznam modelov sa nepodarilo načítať.';
     throw error;
   }

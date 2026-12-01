@@ -4,7 +4,8 @@ import { mkdtemp, rm, readdir, readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { exportModel, ExportJob } from '../model-export.mjs';
-import { planPages } from '../export-markdown.mjs';
+import { planPages, renderPage } from '../export-markdown.mjs';
+import { classDiagramData } from '../uml-data.mjs';
 
 const selection={server:'mock', model:'Model',modelId:'m',repository:'Repo'};
 const entries=['A','B'].map((name,i)=>({name,id:`d${i}`,type:'State Diagram'}));
@@ -143,6 +144,52 @@ test('default export reads with up to twenty concurrent sessions',async t=>{
   assert.equal(peak,20);
   assert.equal(result.count,pages.length);
   await assert.rejects(exportModel(selection,base,{concurrency:21}),RangeError);
+});
+
+test('class export preserves SA multiplicities and aggregation ends in text and Mermaid',async ()=>{
+  const classes=['KontrolaSaUOVociPlanuVykonov','Vstup','Vystup','Chyba'].map((name,i)=>({
+    id:`c${i}`,name,nativeClass:'_Ent2_Class',
+  }));
+  const relation=(role,item)=>({role,item});
+  const source=new Map(classes.map(c=>[c.id,{attributes:{},relations:[]}]));
+  const symbols=classes.map(c=>({id:`s${c.id}`,target:c,fields:{Type:'CD::Class'},relations:[]}));
+  const association=(name,a,b,startMultiplicity,aggregate,composite=false)=>{
+    const id=`a${symbols.length}`, target={id,name,nativeClass:'_Ent2_Association'};
+    const roles=[a,b].map((c,end)=>{
+      const role={id:`${id}-${end}`,name:'',nativeClass:'_Ent2_Role'};
+      source.set(role.id,{attributes:{AssociationEnd:String(end)},relations:[relation('_Ent2_Role_To_Class',c)]});
+      return role;
+    });
+    source.set(id,{attributes:{StartMultiplicityUML:startMultiplicity,EndMultiplicityUML:'1',
+      Aggregate:aggregate,CompositeAggregation:String(composite)},
+    relations:roles.reverse().map(role=>relation('_Ent2_Association_To_Role',role))});
+    symbols.push({id,target,fields:{Type:'CD::Association'},endpoints:[a,b].map(c=>({id:`s${c.id}`}))});
+  };
+  association('1',classes[0],classes[1],'0..1','0');
+  association('2',classes[0],classes[2],'0..1','0');
+  association('Aggregates',classes[2],classes[3],'*','0');
+  association('Parts',classes[1],classes[3],'1..*','1',true);
+  association('Related',classes[0],classes[3],'0..*','2');
+  association('Aggregates',classes[1],classes[2],'*',undefined);
+  const uml=await classDiagramData(symbols,async item=>source.get(item.id),assert.fail,undefined,true);
+  const page=planPages([{id:'cd',name:'Kontrola',type:'Class Diagram'}],'C:\\out')[0];
+  const text=renderPage(page,{attributes:{},relations:[],diagram:{symbols,uml}},
+    {selection,lookup:new Map(),usage:new Map(),byName:new Map()}).join('\n');
+  for(const line of [
+    '- KontrolaSaUOVociPlanuVykonov 1 — 0..1 Vstup: 1 (aggregation at KontrolaSaUOVociPlanuVykonov)',
+    '- KontrolaSaUOVociPlanuVykonov 1 — 0..1 Vystup: 2 (aggregation at KontrolaSaUOVociPlanuVykonov)',
+    '- Vystup 1 — \\* Chyba (aggregation at Vystup)',
+    '- Vstup 1 — 1..\\* Chyba: Parts (composition at Chyba)',
+    '- KontrolaSaUOVociPlanuVykonov 1 — 0..\\* Chyba: Related',
+    '- Vstup 1 — \\* Vystup: Aggregates',
+    '    n1 "1" o-- "0..1" n2 : 1',
+    '    n1 "1" o-- "0..1" n3 : 2',
+    '    n3 "1" o-- "*" n4',
+    '    n2 "1" --* "1..*" n4 : Parts',
+    '    n1 "1" -- "0..*" n4 : Related',
+    '    n2 "1" -- "*" n3 : Aggregates',
+  ]) assert.ok(text.split('\n').includes(line),`Missing line: ${line}`);
+  assert.doesNotMatch(text,/#42;/);
 });
 
 test('a reset reopens the session at the failed diagram; persistent resets stop after ten retries',async t=>{

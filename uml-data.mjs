@@ -91,6 +91,9 @@ export async function classDiagramData(symbols, read, orderedItems, classCache, 
       if (ends.length !== 2 || new Set(ends.map(end => end.end)).size !== 2)
         throw new Error('Association does not have two distinct semantic ends.');
       edges.push({ id: symbol.id, target: symbol.target, type: 'association', ends: ends.sort((a, b) => a.end - b.end),
+        ...(['0', '1'].includes(data.attributes.Aggregate) ? {
+          aggregation: {end: Number(data.attributes.Aggregate), composite: data.attributes.CompositeAggregation === 'true'},
+        } : {}),
         symbolIds: symbol.endpoints.filter(endpoint => symbols.some(candidate => candidate.id === endpoint.id && classSymbol(candidate))).map(endpoint => endpoint.id),
         label: symbol.target.name === 'Associates' ? '' : symbol.target.name });
     } else if (/generalization|dependency/i.test(symbol.fields.Type)) {

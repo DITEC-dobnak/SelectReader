@@ -1,4 +1,12 @@
 const NS = 'http://www.w3.org/2000/svg';
+export function displayedAssociationEnds(edge) {
+  const [start, end] = edge.ends ?? [];
+  // SA stores the multiplicity at the opposite semantic end.
+  return start?.end === 0 && end?.end === 1
+    ? [{...start, multiplicity: end.multiplicity}, {...end, multiplicity: start.multiplicity}]
+    : edge.ends;
+}
+
 export function descriptionText(value) {
   if (typeof value !== 'string' || !/<(?:html|body|p|div|font|span|br|b|strong|i|em|u|ul|ol|li|table|h[1-6])(?:\s|\/?>)/i.test(value)) return value;
   // Template contents remain inert; only their text is used in the visible UI.
@@ -810,13 +818,7 @@ export function crossingPath(points, previous) {
 function classDiagram(svg, data, onOpen, symbols) {
   const ctx = document.createElement('canvas').getContext('2d');
   const measure = (value,font) => { ctx.font=font; return ctx.measureText(value).width; };
-  // SA displays StartMultiplicityUML at the target and EndMultiplicityUML at the source.
-  // Keep class identities, role names and route direction unchanged, including in offline copies.
-  data = {...data, edges:data.edges.map(edge => {
-    const [start,end] = edge.ends ?? [];
-    if (start?.end !== 0 || end?.end !== 1) return edge;
-    return {...edge,ends:[{...start,multiplicity:end.multiplicity},{...end,multiplicity:start.multiplicity}]};
-  })};
+  data = {...data, edges:data.edges.map(edge => ({...edge, ends: displayedAssociationEnds(edge)}))};
   const layout = classLayout(data,measure,symbols), missing = [], occupied = [];
   const defs = element('defs');
   for (const [id, path, fill] of [

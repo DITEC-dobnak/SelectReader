@@ -368,6 +368,7 @@ export function createServer(reader, cache, {
           '/': ['index.html', 'text/html'], '/app.mjs': ['app.mjs', 'text/javascript'],
           '/diagram.mjs': ['diagram.mjs', 'text/javascript'], '/style.css': ['style.css', 'text/css'],
           '/uml.mjs': ['uml.mjs', 'text/javascript'], '/relationships.mjs': ['relationships.mjs', 'text/javascript'],
+          '/searchable-select.mjs': ['searchable-select.mjs', 'text/javascript'],
         };
         const asset = assets[url.pathname];
         if (asset) {

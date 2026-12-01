@@ -16,7 +16,7 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'package.json') -Destination $app
     $web = New-Item -ItemType Directory -Path (Join-Path $app 'web')
-    foreach ($asset in 'index.html','app.mjs','diagram.mjs','style.css','uml.mjs','relationships.mjs') {
+    foreach ($asset in 'index.html','app.mjs','diagram.mjs','style.css','uml.mjs','relationships.mjs','searchable-select.mjs') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "web\$asset") -Destination $web.FullName
     }
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

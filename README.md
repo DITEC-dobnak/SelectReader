@@ -5,7 +5,7 @@ Select Reader umožňuje na Windows prezerať diagramy, slovník a prepojenia mo
 ## Začni tu
 
 1. Na Windows x64 rozbaľ celý `SelectReader-win-x64.zip` do zapisovateľného priečinka a spusti `SelectReader.exe`. Reader sa otvorí v maximalizovanom okne. Potrebuješ Microsoft Edge; Node.js je pribalený.
-2. Klikni na **Vybrať model**, zadaj server, vyber repozitár a model a klikni na **Otvoriť model**. Tvoj účet Windows musí mať prístup k zdieľaniu `\\server\enabler`. Prístup skontroluješ v tom istom dialógu cez **Overiť Windows pripojenie**.
+2. Klikni na **Vybrať model**, zadaj server, vyber repozitár a model a klikni na **Otvoriť model**. Do výberu repozitára aj modelu môžeš písať a filtrovať zoznam podľa časti názvu bez rozlišovania veľkosti písmen. Položku potvrď kliknutím alebo šípkami a Enterom. Tvoj účet Windows musí mať prístup k zdieľaniu `\\server\enabler`. Prístup skontroluješ v tom istom dialógu cez **Overiť Windows pripojenie**.
 3. V katalógu prepni medzi **Diagramy**, **Slovník** a stromom **Relationships**. Stlač `Ctrl+K` a vyhľadaj položku podľa názvu. V názvoch diagramov môžeš vynechať medzery aj diakritiku: `exportrozhodnuti` nájde aj **Export rozhodnutí**. Kliknutím na prvok diagramu otvoríš jeho detail a prepojenia. V strome Relationships kliknutím na názov rozbalíš konár; položky diagramov sa namiesto toho otvoria v detaile. Šípkou môžeš rozbaliť alebo zbaliť ostatné konáre. Na porovnanie diagramov vyber v ponuke **Rozloženie diagramov** dve alebo štyri okná.
 4. Prenosný Reader nezobrazuje ikonu pri hodinách. Ukončíš ho zavretím posledného okna. Ak prebieha export, zavretie treba potvrdiť.
 
@@ -40,6 +40,8 @@ Ak je trieda pripojená k samotnej asociácii, Reader ju spojí čiarkovanou či
 Ak z triedy vychádza viac číslovaných vetiev, Reader uprednostní automatické rozloženie pred uloženými polohami. Priame vetvy vychádzajú zo spodnej hrany zľava doprava podľa čísla (`01`, `02`, …); nečíslované nasledujú za nimi. Ak viac väzieb vedie k jednej triede, jej miesto určuje najnižšie číslo väzby.
 
 Násobnosti sa zobrazujú ako v Select Architecte: `EndMultiplicityUML` pri zdrojovej triede a `StartMultiplicityUML` pri cieľovej. Názvy rolí zostávajú pri svojich triedach. Názov väzby (napr. `02`) je samostatne pri čiare medzi triedami. Reader vyberá miesto pre popisy podľa okrajov tried, ostatných popisov a trás spojníc. Pri veľkom počte vetiev sa zdrojová trieda rozšíri podľa šírky popisov, aby bolo jasné, ktorý patrí ku ktorému vývodu. `agregácia` zobrazuje pôvodný názov `Aggregates`; samotný názov nedokazuje vlastníctvo ani vnorenie v dátach API.
+
+Markdown export zachováva násobnosti v textovom zozname asociácií aj v Mermaid diagrame vrátane `*`. Agregáciu a kompozíciu označuje podľa údajov `Aggregate` a `CompositeAggregation`, nie podľa názvu väzby.
 
 **Bez siete:** V dialógu **Vybrať model → Lokálne kópie** otvor uložený model. Kópia v priečinku `.cache` pri aplikácii nie je úplnou zálohou: bez siete otvoríš len diagramy a detaily, ktoré už Reader uložil.
 

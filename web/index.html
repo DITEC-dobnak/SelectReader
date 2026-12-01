@@ -166,14 +166,16 @@
       <div id="picker-status" class="muted" role="status"></div>
       <div id="picker-error" class="error" role="alert" hidden></div>
       <section id="history-section" hidden><h3>Lokálne kópie</h3><p>Uložené detaily otvoríš aj bez siete. Chýbajúce Reader dočíta zo servera.</p><div id="history"></div></section>
+      <details class="authentication" aria-labelledby="diagnostics-heading">
+        <summary id="diagnostics-heading">Diagnostika</summary>
       <details class="authentication"><summary>Diagnostika Windows pripojenia</summary>
         <p>Použije sa existujúce sieťové prihlásenie Windows k zdieľaniu enabler.</p>
         <button id="windows-connect" type="button">Overiť Windows pripojenie</button>
         <p id="windows-status" role="status" aria-live="polite"></p>
       </details>
-      <details id="advanced-authentication">
+      <details id="advanced-authentication" class="authentication">
         <summary>Rozšírená diagnostika UserIdent (JEna / Enabler Tools)</summary>
-      <section class="authentication" aria-label="Bezpečné overenie prihlasovacích údajov">
+      <section aria-label="Bezpečné overenie prihlasovacích údajov">
         <h3>Overiť prihlasovacie údaje</h3>
         <p>Vyber spôsob pripojenia. Predvolené TLS overuje certifikát; bežné TCP na porte 9700 možno použiť po výslovnom súhlase.</p>
         <label class="auth-mode"><input id="auth-plaintext" type="checkbox"> Použiť bežné TCP pripojenie na porte 9700 bez šifrovania</label>
@@ -194,6 +196,7 @@
         <p>Na Windows server sa účet posiela ako DOMENA\meno. Musí byť zaregistrovaný v serverovom UserIdent; nejde o priame Windows SSO/ADS. Heslo môže zostať prázdne, ak ho účet nevyžaduje. Údaje sa neukladajú a polia sa po overení alebo zatvorení vyčistia. Profil 8.1 používa UTF-8 bez nahrádzania znakov. Overenie účtu ešte nepotvrdzuje prístup k modelom.</p>
         <p id="auth-status" role="status" aria-live="polite"></p>
       </section>
+      </details>
       </details>
     </form>
   </dialog>

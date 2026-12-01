@@ -674,6 +674,18 @@ test('browser code references existing controls and has no removed online/fallba
   assert.match(script, /\/api\/models/);
 });
 
+test('browser entry point dependencies are served as JavaScript', async t => {
+  const {base} = await setup(t);
+  const script = await (await fetch(`${base}/app.mjs`)).text();
+  const imports = [...script.matchAll(/from '\.\/([^']+)'/g)].map(match => match[1]);
+  assert.ok(imports.length);
+  for (const name of imports) {
+    const response = await fetch(`${base}/${name}`);
+    assert.equal(response.status, 200, name);
+    assert.match(response.headers.get('content-type'), /text\/javascript/, name);
+  }
+});
+
 test('credential routes require the local Origin and never expose, cache or retain submitted secrets', async t => {
   const secret = 'synthetic-only-http-secret';
   let submitted, calls = 0;
