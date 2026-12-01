@@ -1,0 +1,42 @@
+# Changelog
+
+## v1.5.0 - 1.12.2026
+
+- Fixed rendering of various diagram types, including state, concept-state, BPMN, use case, class, General Graphics and table relationships.
+- Unified diagram controls: scrolling pans, Ctrl+scroll zooms, with consistent text selection and dragging.
+- Added pinned and draggable tabs, multi-row tab headers and tab context menus.
+- Improved diagram search responsiveness, filtering and keyboard shortcuts.
+- Added element and attribute text copying, SQD and CLD navigation links, and element details across diagram types.
+- Various UI and UX improvements, including multi-pane controls, collapsible inspectors, diagram fitting and a consistent English interface.
+- Added a changelog.
+
+## v1.4.1 - 1.12.2026
+
+- Added searchable repository and model selectors and kept the model picker heading visible.
+- Grouped connection diagnostics into a collapsed section.
+- Preserved association multiplicities and aggregation in Markdown exports.
+- Simplified progress reporting for active exports.
+
+## v1.4.0 - 30.11.2026
+
+- Added relationship browsing.
+- Improved class diagram routing to follow Select Architect layouts.
+
+## v1.3.0 - 26.11.2026
+
+- Made class diagrams more compact.
+- Unified navigation and improved search.
+
+## v1.2.0 - 24.11.2026
+
+- Improved class diagram readability.
+- Added bounded diagnostic logging.
+
+## v1.1.0 - 24.11.2026
+
+- Improved class diagram layout.
+- Added notifications when a new release is available.
+
+## v1.0.0 - 24.11.2026
+
+- Provided portable, read-only model browsing, local copies and Markdown export.

@@ -69,7 +69,7 @@ export function searchableSelect(select) {
       const empty = document.createElement('span');
       empty.className = 'select-empty';
       empty.setAttribute('role', 'status');
-      empty.textContent = 'Žiadne výsledky';
+      empty.textContent = 'No results';
       list.append(empty);
     }
     list.hidden = false;
@@ -83,7 +83,7 @@ export function searchableSelect(select) {
   input.addEventListener('input', () => {
     const previous = select.value;
     select.value = '';
-    input.setCustomValidity(input.value ? 'Vyber položku zo zoznamu.' : '');
+    input.setCustomValidity(input.value ? 'Select an item from the list.' : '');
     if (previous) select.dispatchEvent(new Event('change', {bubbles: true}));
     open();
   });

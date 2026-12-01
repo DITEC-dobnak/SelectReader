@@ -16,7 +16,7 @@ export function diagnosticLog(directory, limit = 512 * 1024) {
       appendFileSync(file,line,{mode:0o600});
       warned = false;
     } catch {
-      if (!warned) console.warn('Diagnostický log nie je zapisovateľný. Reader pokračuje bez zápisu.');
+      if (!warned) console.warn('The diagnostic log is not writable. Reader will continue without logging.');
       warned = true;
     }
   }

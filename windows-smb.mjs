@@ -72,7 +72,7 @@ public static class EnablerShareWindowsApi {
 `;
 
 function executeHelper(server) {
-  if (!process.env.WINDIR) throw new WindowsShareError('WINDOWS_RUNTIME', 'Nie je dostupná systémová konfigurácia Windows.');
+  if (!process.env.WINDIR) throw new WindowsShareError('WINDOWS_RUNTIME', 'Windows system configuration is unavailable.');
   const executable = path.win32.join(process.env.WINDIR, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   return new Promise((resolve, reject) => {
     const child = execFile(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', helper], {
@@ -80,35 +80,35 @@ function executeHelper(server) {
     }, (error, stdout, stderr) => {
       let result;
       try { result = JSON.parse(stdout.replace(/^\uFEFF/, '').trim()); }
-      catch { reject(new WindowsShareError('WINDOWS_RUNTIME', 'Windows overenie nevrátilo platný výsledok. Žiadne údaje ani heslá sa nelogovali.')); return; }
+      catch { reject(new WindowsShareError('WINDOWS_RUNTIME', 'Windows verification did not return a valid result. No credentials or passwords were logged.')); return; }
       if ((error && result.ok !== false) || stderr.trim()) {
-        reject(new WindowsShareError('WINDOWS_RUNTIME', 'Systémové overenie Windows nebolo úspešne dokončené.'));
+        reject(new WindowsShareError('WINDOWS_RUNTIME', 'Windows system verification did not complete successfully.'));
         return;
       }
       resolve(result);
     });
-    child.stdin.on('error', () => reject(new WindowsShareError('WINDOWS_RUNTIME', 'Windows overenie nemohlo prijať názov servera.')));
+    child.stdin.on('error', () => reject(new WindowsShareError('WINDOWS_RUNTIME', 'Windows verification could not receive the server name.')));
     child.stdin.end(JSON.stringify({ server }));
   });
 }
 
 export async function authenticateWindowsShare(server, { platform = process.platform, runHelper = executeHelper } = {}) {
-  if (platform !== 'win32') throw new WindowsShareError('WINDOWS_REQUIRED', 'Automatické Windows/SMB pripojenie vyžaduje Windows.', 501);
+  if (platform !== 'win32') throw new WindowsShareError('WINDOWS_REQUIRED', 'Automatic Windows/SMB connection requires Windows.', 501);
   validateEndpoint(server, 9700);
   let result;
   try { result = await runHelper(server); }
   catch (error) {
     if (error instanceof WindowsShareError) throw error;
-    throw new WindowsShareError('WINDOWS_RUNTIME', 'Windows overenie sa nepodarilo. Podrobnosti systémového procesu sa z dôvodu ochrany údajov nelogujú.');
+    throw new WindowsShareError('WINDOWS_RUNTIME', 'Windows verification failed. System process details are not logged to protect sensitive data.');
   }
   if (result?.ok !== true) {
     const code = Number.isInteger(result?.windowsCode) ? result.windowsCode : undefined;
-    if (code === 1219) throw new WindowsShareError('WINDOWS_CONFLICT', 'Windows hlási konflikt existujúcich sieťových pripojení. Žiadne pripojenie sa neodpojilo ani nenahradilo.', 409, code);
-    throw new WindowsShareError('WINDOWS_ACCESS', 'Windows nepovolil prístup k zdieľaniu enabler alebo nezistil jeho overenú sieťovú identitu. UserIdent sa ako náhrada nespustil.', 403, code);
+    if (code === 1219) throw new WindowsShareError('WINDOWS_CONFLICT', 'Windows reports a conflict with existing network connections. No connection was disconnected or replaced.', 409, code);
+    throw new WindowsShareError('WINDOWS_ACCESS', 'Windows did not allow access to the enabler share or could not determine its verified network identity. UserIdent was not started as a fallback.', 403, code);
   }
   if (result.shareReadable !== true || typeof result.identity !== 'string' || !result.identity ||
       /[\u0000-\u001f\u007f]/.test(result.identity) || !/^[^\\]+\\[^\\]+$/.test(result.identity))
-    throw new WindowsShareError('WINDOWS_IDENTITY', 'Windows nevrátil jednoznačnú overenú sieťovú identitu. Účet procesu sa za ňu nedosadil.');
+    throw new WindowsShareError('WINDOWS_IDENTITY', 'Windows did not return an unambiguous verified network identity. The process account was not substituted.');
   return {
     method: 'windows-smb', server, share: `\\\\${server}\\enabler`, verifiedUserId: result.identity,
     shareReadable: true, networkIdentityVerified: true, credentialsRequested: false, persistentMapping: false,

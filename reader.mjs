@@ -19,11 +19,14 @@ export function isDiagram(type) {
 
 const textIndex = new WeakMap();
 
+function searchableName(entry) {
+  return normalize([entry.name, ...(isDiagram(entry.type) ? [entry.name.replace(/\s+/g, '')] : [])].join('\n'));
+}
+
 export function searchable(entry, detail) {
   const cached = textIndex.get(entry);
   if (cached && cached.detail === detail) return cached.text;
-  const text = normalize([entry.name, entry.path, entry.type,
-    ...(isDiagram(entry.type) ? [entry.name.replace(/\s+/g, '')] : []),
+  const text = normalize([searchableName(entry), entry.path, entry.type,
     ...Object.values(detail?.attributes ?? {}),
   ].join('\n'));
   textIndex.set(entry, { detail, text });
@@ -37,7 +40,10 @@ export function search(entries, details, { query = '', kind = '', type = '', off
     if (kind === 'diagrams' && !isDiagram(entry.type)) continue;
     if (kind === 'dictionary' && isDiagram(entry.type)) continue;
     if (type && entry.type !== type) continue;
-    if (words.length && !words.every(word => searchable(entry, details.get(entry.id)).includes(word))) continue;
+    if (words.length) {
+      const text = kind === 'diagrams' ? searchableName(entry) : searchable(entry, details.get(entry.id));
+      if (!words.every(word => text.includes(word))) continue;
+    }
     matches.push(entry);
   }
   matches.sort((a, b) => a.name.localeCompare(b.name, 'sk') || a.id.localeCompare(b.id));
@@ -59,11 +65,11 @@ export class Cache {
     try {
       const data = JSON.parse(await readFile(this.filename(selection), 'utf8'));
       if (data.version !== 1 || identity(data.selection) !== identity(selection) || !Array.isArray(data.entries) ||
-          !Array.isArray(data.details)) throw new Error('Neplatný formát lokálnej kópie modelu.');
+          !Array.isArray(data.details)) throw new Error('Invalid local model copy format.');
       return data;
     } catch (error) {
       if (error.code === 'ENOENT') return null;
-      throw new Error(`Lokálnu kópiu nemožno načítať: ${error.message}`, { cause: error });
+      throw new Error(`Cannot load the local copy: ${error.message}`, { cause: error });
     }
   }
   save(data) {
@@ -85,7 +91,7 @@ export class Cache {
     const result = [];
     for (const file of files.filter(file => /^[a-f0-9]{64}\.json$/.test(file))) {
       const data = JSON.parse(await readFile(path.join(this.directory, file), 'utf8'));
-      if (data.version !== 1) throw new Error(`Nepodporovaná verzia lokálnej kópie: ${file}`);
+      if (data.version !== 1) throw new Error(`Unsupported local copy version: ${file}`);
       result.push({ selection: data.selection, updatedAt: data.updatedAt, count: data.entries.length, complete: data.complete });
     }
     return result.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
@@ -93,15 +99,15 @@ export class Cache {
 }
 
 export function validateSelection(input) {
-  if (!input || typeof input !== 'object') throw new Error('Chýba výber modelu.');
+  if (!input || typeof input !== 'object') throw new Error('Missing model selection.');
   const result = {};
   for (const field of ['server', 'repository', 'model']) {
     const value = input[field];
     if (typeof value !== 'string' || !value.trim() || value.length > 200 || /[\u0000-\u001f\\/]/.test(value)) {
-      throw new Error(`Neplatný parameter ${field}.`);
+      throw new Error(`Invalid parameter ${field}.`);
     }
     if (input.modelId !== undefined) {
-      if (typeof input.modelId !== 'string' || !/^[a-f0-9]{16}$/i.test(input.modelId)) throw new Error('Neplatný parameter modelId.');
+      if (typeof input.modelId !== 'string' || !/^[a-f0-9]{16}$/i.test(input.modelId)) throw new Error('Invalid parameter modelId.');
       result.modelId = input.modelId.toLowerCase();
     }
     result[field] = value.trim();
@@ -110,6 +116,6 @@ export function validateSelection(input) {
 }
 
 export function validateId(id) {
-  if (!/^[a-f0-9-]{1,80}$/i.test(id)) throw new Error('Neplatný identifikátor objektu.');
+  if (!/^[a-f0-9-]{1,80}$/i.test(id)) throw new Error('Invalid object identifier.');
   return id;
 }

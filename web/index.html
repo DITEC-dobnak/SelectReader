@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="sk">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,32 +10,42 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/" aria-label="Select Reader domov"><span class="brand-icon">S</span> Select<span>Reader</span></a>
-    <span id="app-version" class="app-version" title="Aktuálna verzia programu">v—</span>
+    <a class="brand" href="/" aria-label="Select Reader home"><span class="brand-icon">S</span> Select<span>Reader</span></a>
+    <a id="app-version" class="app-version" href="#changelog" aria-haspopup="dialog" aria-controls="changelog-dialog" aria-label="View changelog" title="View changelog">v—</a>
+    <button id="check-updates" type="button">Check for updates</button>
+    <span id="update-status" role="status" hidden><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m4 10 4 4 8-8"/></svg>You're using the latest version.</span>
     <span class="top-spacer"></span>
-    <span title="Ťahaním pozadia posunieš diagram. Ťahaním po texte ho označíš."><kbd>Shift</kbd> + ťahanie z pozadia: výber riadkov</span>
-    <details id="layout-settings"><summary aria-label="Rozloženie diagramov" title="Rozloženie diagramov">
-      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M12 4v16"/></svg>
-    </summary>
-      <div class="layout-menu" role="radiogroup" aria-labelledby="layout-title"><strong id="layout-title">Rozloženie diagramov</strong>
-        <label><input type="radio" name="pane-count" value="1" checked> Jedno okno</label>
-        <label><input type="radio" name="pane-count" value="2"> Dve okná vedľa seba</label>
-        <label><input type="radio" name="pane-count" value="4"> Štyri okná (2 × 2)</label>
-      </div>
-    </details>
-    <button id="theme-toggle" aria-pressed="false">Tmavý režim</button>
-    <button id="export-md" aria-haspopup="dialog" aria-controls="export-dialog" disabled>Export modelu do .md</button>
-    <button id="choose-model" class="primary">Vybrať model</button>
+    <button id="diagram-help" type="button" class="diagram-help" aria-label="Diagram controls"><svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/><path d="M10 9v5M10 6h.01"/></svg><span class="diagram-help-text" popover="auto" aria-hidden="true">
+      <strong>Diagram controls</strong><br>
+      Scroll: pan. <kbd>Shift</kbd> + scroll: pan horizontally.<br>
+      <kbd>Ctrl</kbd> + scroll: zoom.<br>
+      <kbd>Ctrl</kbd> + <kbd>+</kbd> / <kbd>-</kbd>: zoom in / out.<br>
+      Arrow keys: pan the focused diagram.<br>
+      <kbd>Shift</kbd> + arrow keys: pan faster.<br>
+      Drag the background: pan. Drag text: select text.<br>
+      <kbd>Shift</kbd> + drag from the background: select text rows.<br>
+      <kbd>Ctrl</kbd> + <kbd>C</kbd>: copy selected text.<br>
+      <kbd>Ctrl</kbd> + <kbd>F</kbd>: show / hide diagram search.<br>
+      <kbd>Enter</kbd> / <kbd>Shift</kbd> + <kbd>Enter</kbd> in search: next / previous match.<br>
+      <kbd>Esc</kbd>: hide search when focused, or clear selection in the diagram.
+    </span></button>
+    <div id="layout-settings" role="radiogroup" aria-label="Diagram layout">
+      <label title="One pane"><input type="radio" name="pane-count" value="1" aria-label="One pane" checked><span><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/></svg></span></label>
+      <label title="Two panes side by side"><input type="radio" name="pane-count" value="2" aria-label="Two panes side by side"><span><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M12 4v16"/></svg></span></label>
+      <label title="Four panes (2 × 2)"><input type="radio" name="pane-count" value="4" aria-label="Four panes (2 × 2)"><span><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M12 4v16M2 12h20"/></svg></span></label>
+    </div>
+    <label class="theme-switch"><span>Dark mode</span><input id="theme-toggle" type="checkbox" role="switch" aria-label="Dark mode"><span class="theme-switch-track" aria-hidden="true"></span></label>
+    <button id="export-md" aria-haspopup="dialog" aria-controls="export-dialog" disabled>Export model to .md</button>
+    <button id="choose-model" class="primary">Open model</button>
   </header>
   <div id="release-notice" role="status" hidden>
-    Je dostupný Select Reader <strong id="release-version"></strong>.
-    <a href="https://github.com/DITEC-dobnak/SelectReader/releases/latest" target="_blank" rel="noopener noreferrer">Stiahnuť novú verziu</a>
+    Select Reader <strong id="release-version"></strong> is available.
+    <a href="https://github.com/DITEC-dobnak/SelectReader/releases/latest" target="_blank" rel="noopener noreferrer">Download new version</a>
   </div>
-  <section class="modelbar" aria-label="Otvorený model">
-    <div><span class="eyebrow">PRACOVNÝ PRIESTOR</span><strong id="model-name">Žiadny otvorený model</strong></div>
+  <section class="modelbar" aria-label="Current model">
+    <div class="model-identity"><span id="model-location"></span><strong id="model-name">No model open</strong></div>
     <div class="model-meta">
-      <span id="model-location">Vyber si model zo servera</span>
-      <span class="catalog-summary"><span id="snapshot"></span><button type="button" id="retry-missing" hidden>Dočítať chýbajúce typy</button><button type="button" id="retry-index" hidden>Načítať celý katalóg znova</button></span>
+      <span class="catalog-summary"><span id="snapshot"></span><button type="button" id="retry-missing" hidden>Load missing types</button><button type="button" id="retry-index" hidden>Reload entire catalog</button></span>
       <span id="catalog-loading" role="status" hidden><span class="spinner" aria-hidden="true"></span> <span id="catalog-progress"></span></span>
     </div>
   </section>
@@ -43,157 +53,193 @@
   <main>
     <aside id="catalog" class="catalog">
       <div class="catalog-head">
-        <label class="searchbox"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Hľadať v modeli…" aria-label="Hľadať v modeli" autocomplete="off"><kbd>Ctrl K</kbd></label>
-        <button id="catalog-toggle" type="button" aria-controls="catalog" aria-expanded="true" aria-label="Zbaliť katalóg" title="Zbaliť katalóg">«</button>
+        <label class="searchbox"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search model…" aria-label="Search model" autocomplete="off"><button type="button" class="search-clear" aria-label="Clear model search" title="Clear search" disabled>×</button><kbd>Ctrl K</kbd></label>
+        <button id="catalog-toggle" type="button" aria-controls="catalog" aria-expanded="true" aria-label="Collapse catalog" title="Collapse catalog">«</button>
       </div>
-      <nav class="kinds" aria-label="Obsah modelu">
-        <button data-kind="diagrams" aria-pressed="true">Diagramy <span id="diagrams-count">0</span></button>
-        <button data-kind="dictionary" aria-pressed="false">Slovník <span id="dictionary-count">0</span></button>
+      <nav class="kinds" aria-label="Model contents">
+        <button data-kind="diagrams" aria-pressed="true">Diagrams <span id="diagrams-count">0</span></button>
+        <button data-kind="dictionary" aria-pressed="false">Dictionary <span id="dictionary-count">0</span></button>
         <button data-kind="relationships" aria-pressed="false">Relationships</button>
       </nav>
       <div class="filters">
-        <div id="diagram-types" role="group" aria-label="Typ diagramu"></div>
-        <div id="relationship-categories" role="group" aria-label="Oblasť modelu" hidden></div>
-        <select id="type-filter" aria-label="Typ objektu" hidden disabled></select>
-        <button id="favorites-filter" aria-pressed="false" title="Iba obľúbené">☆</button>
+        <div id="diagram-types" role="group" aria-label="Diagram type"></div>
+        <div id="relationship-categories" role="group" aria-label="Model area" hidden></div>
+        <select id="type-filter" aria-label="Object type" hidden disabled></select>
+        <button id="favorites-filter" aria-pressed="false" title="Favorites only">☆</button>
       </div>
-      <div class="results-meta"><span id="result-count">Vyber model</span><span id="search-scope-note" hidden>Výsledky môžu byť neúplné</span><span id="search-time"></span></div>
-      <div id="results" class="results" aria-label="Výsledky vyhľadávania"></div>
-      <p id="coverage" class="coverage">Vyber model zo servera alebo otvor lokálnu kópiu.</p>
+      <div class="results-meta"><span id="result-count">Choose a model</span><span id="search-scope-note" hidden>Results may be incomplete</span><span id="search-time"></span></div>
+      <div id="results" class="results" aria-label="Search results"></div>
     </aside>
-    <div id="catalog-divider" class="pane-divider" role="separator" aria-controls="catalog" aria-orientation="vertical" aria-label="Šírka katalógu" tabindex="0" title="Šírka katalógu: potiahni alebo použi šípky"></div>
-    <section class="workspace" aria-label="Detail objektu">
+    <div id="catalog-divider" class="pane-divider" role="separator" aria-controls="catalog" aria-orientation="vertical" aria-label="Catalog width" tabindex="0" title="Catalog width: drag or use the arrow keys"></div>
+    <section class="workspace" aria-label="Object details">
       <div id="diagram-pair" data-count="1">
-        <div id="split-center" class="split-divider pane-divider" title="Potiahnutím posunieš obe hranice naraz" aria-hidden="true"></div>
-        <div id="split-x" class="split-divider pane-divider" role="separator" aria-label="Šírka okien diagramov" aria-orientation="vertical" tabindex="0" title="Šírka okien: potiahni alebo použi šípky"></div>
-        <div id="split-y" class="split-divider pane-divider" role="separator" aria-label="Výška okien diagramov" aria-orientation="horizontal" tabindex="0" title="Výška okien: potiahni alebo použi šípky"></div>
-      <section id="main-pane" class="window-pane" aria-label="Hlavné okno">
-      <div id="diagram-tabs" class="window-tabs" role="tablist" aria-label="Otvorené diagramy" hidden></div>
+        <div id="split-center" class="split-divider pane-divider" title="Drag to move both dividers together" aria-hidden="true"></div>
+        <div id="split-x" class="split-divider pane-divider" role="separator" aria-label="Diagram pane width" aria-orientation="vertical" tabindex="0" title="Pane width: drag or use the arrow keys"></div>
+        <div id="split-y" class="split-divider pane-divider" role="separator" aria-label="Diagram pane height" aria-orientation="horizontal" tabindex="0" title="Pane height: drag or use the arrow keys"></div>
+      <section id="main-pane" class="window-pane" aria-label="Main pane">
+      <div id="diagram-tabs" class="window-tabs" role="tablist" aria-label="Open diagrams" hidden></div>
+      <div class="diagram-empty">
+        <svg aria-hidden="true" viewBox="0 0 48 48"><rect x="8" y="8" width="32" height="32" rx="4" stroke-dasharray="4 4"/><path d="M24 2v23m-7-7 7 7 7-7M16 33h16"/></svg>
+        <p>Drag a diagram here from the list or open tabs</p>
+      </div>
       <article id="detail" hidden>
         <header class="detail-header">
           <div class="detail-path" id="detail-path"></div>
-          <button id="diagram-back" hidden>← Späť</button>
-          <div class="detail-heading"><div><span id="detail-type" class="type-badge"></span><h1 id="detail-name"></h1><button id="refresh-diagram" type="button" title="Znova načítať tento diagram zo servera" hidden>↻ Obnoviť</button></div><button id="favorite" title="Pridať medzi obľúbené" aria-pressed="false">☆</button></div>
+          <button id="diagram-back" hidden>← Back</button>
+          <div class="detail-heading">
+            <div><span id="detail-type" class="type-badge"></span><h1 id="detail-name"></h1><button id="refresh-diagram" type="button" aria-label="Refresh" title="Refresh" hidden>↻</button></div>
+            <span class="diagram-controls">
+              <span class="diagram-options">
+                <label class="associated-attributes-toggle" hidden><input type="checkbox" checked> Show hidden attributes</label>
+                <label class="operations-toggle" hidden><input type="checkbox" checked> Show operations</label>
+              </span>
+              <span class="diagram-actions">
+              <button type="button" data-command="search" aria-label="Find text in diagram" title="Find text in diagram (Ctrl F)" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 5 5"/></svg></button>
+              <button id="zoom-in" aria-label="Zoom in" title="Zoom in (Ctrl +)">+</button><button id="zoom-out" aria-label="Zoom out" title="Zoom out (Ctrl −)">−</button><button id="fit">Fit diagram</button>
+              </span>
+            </span>
+            <button id="favorite" title="Add to favorites" aria-pressed="false">☆</button>
+          </div>
           <div id="detail-source" class="muted"></div>
         </header>
-        <div id="detail-loading" class="pane-loading" role="status" hidden><span class="spinner" aria-hidden="true"></span><span class="loading-label">Načítavam diagram…</span><span role="timer" aria-live="off">00:00:00</span></div>
+        <div id="detail-loading" class="pane-loading" role="status" hidden><span class="spinner" aria-hidden="true"></span><span class="loading-label">Loading diagram…</span><span role="timer" aria-live="off">00:00:00</span></div>
         <div id="detail-error" class="error" role="alert" hidden></div>
         <div id="detail-warnings" class="warnings" hidden></div>
-        <section id="attributes-panel" class="detail-panel" aria-label="Vlastnosti"></section>
+        <section id="attributes-panel" class="detail-panel" aria-label="Properties"></section>
         <section id="diagram-panel" class="diagram-panel" aria-label="Diagram" hidden>
-          <div class="diagram-toolbar">
-            <label><input id="diagram-search" type="search" placeholder="Nájsť text v diagrame" aria-label="Nájsť text v diagrame"></label>
+          <div id="diagram-search-toolbar" class="diagram-toolbar" hidden>
+            <label class="searchbox diagram-searchbox"><span aria-hidden="true">⌕</span><input id="diagram-search" type="search" placeholder="Find text in diagram" aria-label="Find text in diagram" aria-keyshortcuts="Control+f Meta+f"><button type="button" class="search-clear" aria-label="Clear diagram search" title="Clear search" disabled>×</button><kbd aria-hidden="true">Ctrl F</kbd></label>
             <span id="diagram-matches" class="muted" aria-live="polite"></span>
-            <button type="button" data-search-direction="-1" aria-label="Predchádzajúca zhoda" title="Predchádzajúca zhoda (Shift+Enter)" disabled>↑</button>
-            <button type="button" data-search-direction="1" aria-label="Nasledujúca zhoda" title="Nasledujúca zhoda (Enter)" disabled>↓</button>
-            <span class="top-spacer"></span>
-            <label class="associated-attributes-toggle" hidden><input type="checkbox" checked> Zobraziť skryté atribúty</label>
-            <label class="operations-toggle" hidden><input type="checkbox" checked> Zobraziť operácie</label>
-            <button id="zoom-out" aria-label="Oddialiť" title="Oddialiť (Ctrl −)">−</button><button id="zoom-in" aria-label="Priblížiť" title="Priblížiť (Ctrl +)">+</button><button id="fit">Celý diagram</button>
+            <span class="diagram-search-progress" role="status" aria-label="Searching diagram" hidden><span class="spinner" aria-hidden="true"></span></span>
+            <button type="button" data-search-direction="-1" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled hidden>↑</button>
+            <button type="button" data-search-direction="1" aria-label="Next match" title="Next match (Enter)" disabled hidden>↓</button>
+            <button type="button" class="diagram-search-close" aria-label="Hide search" title="Hide search (Ctrl F)">×</button>
           </div>
           <div id="diagram-notice" class="diagram-notice"></div>
           <div id="diagram-links" aria-live="polite" hidden></div>
           <div class="diagram-stage">
-            <div id="diagram" class="diagram" tabindex="0" aria-label="Diagram modelu"></div>
-            <div id="inspector-divider" class="pane-divider" role="separator" aria-controls="class-inspector" aria-orientation="vertical" aria-label="Šírka detailu" tabindex="0" title="Šírka detailu: potiahni alebo použi šípky"></div>
-            <aside id="class-inspector" aria-label="Detail prvku diagramu" hidden>
-              <button id="close-inspector" aria-label="Zavrieť detail prvku">×</button>
-              <span class="dock-inspector" role="group" aria-label="Poloha panela vlastností">
-                <button type="button" data-position="bottom" title="Panel dole" aria-label="Panel dole" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M3 11h14v5H3z"/></svg></button>
-                <button type="button" data-position="right" title="Panel vpravo" aria-label="Panel vpravo" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M11 4h6v12h-6z"/></svg></button>
+            <div id="diagram" class="diagram" tabindex="0" aria-label="Model diagram"></div>
+            <div id="inspector-divider" class="pane-divider" role="separator" aria-controls="class-inspector" aria-orientation="vertical" aria-label="Details width" tabindex="0" title="Details width: drag or use the arrow keys"></div>
+            <aside id="class-inspector" aria-label="Diagram element details" hidden>
+              <button id="close-inspector" type="button" aria-label="Collapse element details" aria-expanded="true" aria-controls="inspector-fields" title="Collapse element details"></button>
+              <span class="dock-inspector" role="group" aria-label="Properties panel position">
+                <button type="button" data-position="bottom" title="Dock at bottom" aria-label="Dock at bottom" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M3 11h14v5H3z"/></svg></button>
+                <button type="button" data-position="right" title="Dock on right" aria-label="Dock on right" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M11 4h6v12h-6z"/></svg></button>
               </span>
-              <div class="inspector-title"><button type="button" class="inspector-back" hidden>← Späť</button> <strong id="inspector-name"></strong></div>
-              <div id="inspector-fields" aria-live="polite"></div>
+              <div class="inspector-title"><button type="button" class="inspector-back" hidden>← Back</button> <strong id="inspector-name"></strong></div>
+              <div id="inspector-fields" aria-live="polite">
+                <div class="inspector-content"></div>
+                <div class="inspector-warnings warnings" hidden></div>
+              </div>
             </aside>
           </div>
         </section>
-        <details id="object-relations" class="detail-panel" hidden><summary>Prepojenia <span id="relations-count"></span></summary><div id="relations-panel"></div></details>
+        <details id="object-relations" class="detail-panel" hidden><summary>Links <span id="relations-count"></span></summary><div id="relations-panel"></div></details>
       </article>
       </section>
       <template id="compare-template"><section class="window-pane extra-pane">
+        <div class="diagram-empty">
+          <svg aria-hidden="true" viewBox="0 0 48 48"><rect x="8" y="8" width="32" height="32" rx="4" stroke-dasharray="4 4"/><path d="M24 2v23m-7-7 7 7 7-7M16 33h16"/></svg>
+          <p>Drag a diagram here from the list or open tabs</p>
+        </div>
         <div class="window-tabs" role="tablist"></div>
-        <header class="detail-header pane-heading" hidden><span data-pane-type></span><button class="pane-name"></button>
-          <button data-command="refresh" title="Znova načítať tento diagram">↻ Obnoviť</button>
-          <button data-command="favorite" aria-label="Obľúbený diagram" aria-pressed="false">☆</button></header>
-        <div class="diagram-toolbar">
-          <label><input type="search" placeholder="Nájsť text v diagrame" aria-label="Nájsť text v diagrame"></label>
-          <span class="pane-matches muted" aria-live="polite"></span>
-          <button type="button" data-search-direction="-1" aria-label="Predchádzajúca zhoda" title="Predchádzajúca zhoda (Shift+Enter)" disabled>↑</button>
-          <button type="button" data-search-direction="1" aria-label="Nasledujúca zhoda" title="Nasledujúca zhoda (Enter)" disabled>↓</button>
-          <span class="pane-zoom">
-          <label class="associated-attributes-toggle" hidden><input type="checkbox" checked> Zobraziť skryté atribúty</label>
-          <label class="operations-toggle" hidden><input type="checkbox" checked> Zobraziť operácie</label>
-          <button data-command="out" aria-label="Oddialiť diagram">−</button>
-          <button data-command="in" aria-label="Priblížiť diagram">+</button>
-          <button data-command="fit">Celý diagram</button>
+        <header class="detail-header pane-heading" hidden><div class="pane-title"><span data-pane-type></span><button class="pane-name"></button>
+          <button data-command="refresh" aria-label="Refresh" title="Refresh">↻</button></div>
+          <span class="diagram-controls">
+            <span class="diagram-options">
+              <label class="associated-attributes-toggle" hidden><input type="checkbox" checked> Show hidden attributes</label>
+              <label class="operations-toggle" hidden><input type="checkbox" checked> Show operations</label>
+            </span>
+            <span class="diagram-actions">
+            <button type="button" data-command="search" aria-label="Find text in diagram" title="Find text in diagram (Ctrl F)" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 5 5"/></svg></button>
+            <button data-command="in" aria-label="Zoom in">+</button>
+            <button data-command="out" aria-label="Zoom out">−</button>
+            <button data-command="fit">Fit diagram</button>
+            </span>
           </span>
+          <button data-command="favorite" aria-label="Favorite diagram" aria-pressed="false">☆</button></header>
+        <div class="diagram-toolbar" hidden>
+          <label class="searchbox diagram-searchbox"><span aria-hidden="true">⌕</span><input type="search" placeholder="Find text in diagram" aria-label="Find text in diagram" aria-keyshortcuts="Control+f Meta+f"><button type="button" class="search-clear" aria-label="Clear diagram search" title="Clear search" disabled>×</button><kbd aria-hidden="true">Ctrl F</kbd></label>
+          <span class="pane-matches muted" aria-live="polite"></span>
+          <span class="diagram-search-progress" role="status" aria-label="Searching diagram" hidden><span class="spinner" aria-hidden="true"></span></span>
+          <button type="button" data-search-direction="-1" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled hidden>↑</button>
+          <button type="button" data-search-direction="1" aria-label="Next match" title="Next match (Enter)" disabled hidden>↓</button>
+          <button type="button" class="diagram-search-close" aria-label="Hide search" title="Hide search (Ctrl F)">×</button>
         </div>
         <div class="diagram-notice" role="status"></div>
-        <div class="diagram-stage"><div class="diagram" tabindex="0" aria-label="Diagram na porovnanie"></div></div>
+        <div class="diagram-stage"><div class="diagram" tabindex="0" aria-label="Comparison diagram"></div></div>
       </section></template>
       </div>
     </section>
   </main>
   <dialog id="export-dialog" closedby="any" aria-labelledby="export-heading">
     <div class="dialog-heading">
-      <h2 id="export-heading">Markdown export celého modelu</h2>
-      <button id="export-close" type="button" aria-label="Zavrieť dialóg" title="Zavrieť dialóg">×</button>
+      <h2 id="export-heading">Export entire model to Markdown</h2>
+      <button id="export-close" type="button" aria-label="Close dialog" title="Close dialog"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m4 4 12 12M16 4 4 16"/></svg></button>
     </div>
-    <p>Export beží na pozadí. Priebeh uvidíš v hornej lište. Kartu môžeš zavrieť, ale Reader nechaj spustený.</p>
-    <label class="field">Cieľový priečinok<input id="export-folder" readonly placeholder="Predvolený: SelectReader\exports"></label>
+    <p>The export runs in the background. Progress is shown in the top bar. You can close the tab, but keep Reader running.</p>
+    <label class="field">Destination folder<input id="export-folder" readonly placeholder="Default: SelectReader\exports"></label>
     <div class="export-actions">
-      <button id="export-browse">Vybrať priečinok…</button>
-      <button id="export-open-folder" type="button">Otvoriť priečinok</button>
-      <button id="export-default" hidden>Použiť predvolený</button>
+      <button id="export-browse">Choose folder…</button>
+      <button id="export-open-folder" type="button">Open folder</button>
+      <button id="export-default" hidden>Use default</button>
     </div>
     <p id="export-status" role="status"></p>
     <div id="export-error" class="error" hidden></div>
     <footer class="export-actions">
-      <button id="export-start">Spustiť export</button>
-      <button id="export-resume" hidden>Pokračovať</button>
-      <button id="export-stop" hidden>Zastaviť export</button>
+      <button id="export-start">Start export</button>
+      <button id="export-resume" hidden>Resume</button>
+      <button id="export-stop" hidden>Stop export</button>
     </footer>
+  </dialog>
+  <dialog id="changelog-dialog" closedby="any" aria-labelledby="changelog-heading">
+    <div class="dialog-heading">
+      <h2 id="changelog-heading">Changelog</h2>
+      <button id="changelog-close" type="button" aria-label="Close dialog" title="Close dialog"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m4 4 12 12M16 4 4 16"/></svg></button>
+    </div>
+    <p id="changelog-status" role="status"></p>
+    <div id="changelog-error" class="error" role="alert" hidden></div>
+    <div id="changelog-content"></div>
   </dialog>
   <dialog id="picker" closedby="any">
     <form id="picker-form">
-      <div class="dialog-heading"><div><span class="eyebrow">ZDROJ ÚDAJOV</span><h2>Otvoriť model</h2></div><button id="close-picker" type="button" aria-label="Zavrieť dialóg" title="Zavrieť dialóg">×</button></div>
-      <section id="recent-section" hidden><h3>Naposledy otvorené · otvoriť online</h3><div id="recent-models"></div></section>
-      <label class="field">Server<input id="server" list="servers" placeholder="Názov servera" required autocomplete="off"><datalist id="servers"></datalist></label>
-      <label class="field">Repozitár<select id="repository" required disabled><option value="">Najprv načítaj repozitáre</option></select></label>
-      <label class="field">Model<select id="model" required disabled><option value="">Najprv vyber repozitár</option></select></label>
-      <button id="open-model" type="submit" class="primary" disabled>Otvoriť model</button>
-      <p class="muted" id="model-limitation">Vyber model a otvor ho. Geometria diagramov sa zobrazuje zjednodušene podľa uložených súradníc, bez zmien na serveri.</p>
+      <div class="dialog-heading"><div><h2>Open model</h2></div><button id="close-picker" type="button" aria-label="Close dialog" title="Close dialog"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m4 4 12 12M16 4 4 16"/></svg></button></div>
+      <section id="recent-section" hidden><h3>Recently opened · open online</h3><div id="recent-models"></div></section>
+      <label class="field">Server<input id="server" list="servers" placeholder="Server name" required autocomplete="off"><datalist id="servers"></datalist></label>
+      <label class="field">Repository<select id="repository" required disabled><option value="">Load repositories first</option></select></label>
+      <label class="field">Model<select id="model" required disabled><option value="">Select a repository first</option></select></label>
+      <button id="open-model" type="submit" class="primary" disabled>Open model</button>
       <div id="picker-status" class="muted" role="status"></div>
       <div id="picker-error" class="error" role="alert" hidden></div>
-      <section id="history-section" hidden><h3>Lokálne kópie</h3><p>Uložené detaily otvoríš aj bez siete. Chýbajúce Reader dočíta zo servera.</p><div id="history"></div></section>
-      <details class="authentication" aria-labelledby="diagnostics-heading">
-        <summary id="diagnostics-heading">Diagnostika</summary>
-      <details class="authentication"><summary>Diagnostika Windows pripojenia</summary>
-        <p>Použije sa existujúce sieťové prihlásenie Windows k zdieľaniu enabler.</p>
-        <button id="windows-connect" type="button">Overiť Windows pripojenie</button>
+      <section id="history-section" hidden><h3>Local copies</h3><p>Saved details are available offline. Reader loads missing details from the server.</p><div id="history"></div></section>
+      <details class="authentication" aria-labelledby="diagnostics-heading" hidden>
+        <summary id="diagnostics-heading">Diagnostics</summary>
+      <details class="authentication"><summary>Windows connection diagnostics</summary>
+        <p>Uses the existing Windows network sign-in for the enabler share.</p>
+        <button id="windows-connect" type="button">Check Windows connection</button>
         <p id="windows-status" role="status" aria-live="polite"></p>
       </details>
       <details id="advanced-authentication" class="authentication">
-        <summary>Rozšírená diagnostika UserIdent (JEna / Enabler Tools)</summary>
-      <section aria-label="Bezpečné overenie prihlasovacích údajov">
-        <h3>Overiť prihlasovacie údaje</h3>
-        <p>Vyber spôsob pripojenia. Predvolené TLS overuje certifikát; bežné TCP na porte 9700 možno použiť po výslovnom súhlase.</p>
-        <label class="auth-mode"><input id="auth-plaintext" type="checkbox"> Použiť bežné TCP pripojenie na porte 9700 bez šifrovania</label>
-        <p id="auth-plaintext-warning" class="error" hidden>Heslo sa odošle čitateľne na zvolený server. Zaškrtnutím tejto voľby s takýmto prenosom výslovne súhlasíš.</p>
-        <label class="field"><span id="auth-port-label">Port TLS vstupu brokera</span>
-          <input id="auth-port" type="number" min="1" max="65535" inputmode="numeric" placeholder="TLS port od správcu">
+        <summary>Advanced UserIdent diagnostics (JEna / Enabler Tools)</summary>
+      <section aria-label="Secure credential verification">
+        <h3>Verify credentials</h3>
+        <p>Choose a connection method. TLS is the default and verifies the certificate. Plain TCP on port 9700 requires explicit consent.</p>
+        <label class="auth-mode"><input id="auth-plaintext" type="checkbox"> Use unencrypted plain TCP on port 9700</label>
+        <p id="auth-plaintext-warning" class="error" hidden>The password will be sent in plain text to the selected server. Selecting this option explicitly consents to this transmission.</p>
+        <label class="field"><span id="auth-port-label">Broker TLS port</span>
+          <input id="auth-port" type="number" min="1" max="65535" inputmode="numeric" placeholder="TLS port from your administrator">
         </label>
-        <button id="auth-prepare" type="button" disabled>Overiť zabezpečené spojenie</button>
+        <button id="auth-prepare" type="button" disabled>Verify secure connection</button>
         <fieldset id="auth-credentials" disabled>
-          <legend>Účet databázy</legend>
-          <button id="auth-current-identity" type="button">Použiť Windows účet procesu aplikácie</button>
-          <p>Táto voľba iba predvyplní meno a doménu podľa účtu, pod ktorým aplikácia beží. Neprihlasuje ani neoveruje účet automaticky.</p>
-          <label class="field">Doména Windows (alebo ju uveď priamo v mene)<input id="auth-domain" type="text" autocomplete="off" placeholder="DOMENA"></label>
-          <label class="field">Meno účtu registrovaného v UserIdent<input id="auth-username" type="text" autocomplete="off" placeholder="meno alebo DOMENA\meno"></label>
-          <label class="field">Heslo, ak je pre účet nastavené<input id="auth-password" type="password" autocomplete="off" placeholder="Môže zostať prázdne"></label>
-          <button id="auth-check" type="button" disabled>Overiť účet</button>
+          <legend>Database account</legend>
+          <button id="auth-current-identity" type="button">Use the application's Windows process account</button>
+          <p>This only fills in the name and domain of the account running the application. It does not sign in or verify the account automatically.</p>
+          <label class="field">Windows domain (or include it in the username)<input id="auth-domain" type="text" autocomplete="off" placeholder="DOMAIN"></label>
+          <label class="field">Account name registered in UserIdent<input id="auth-username" type="text" autocomplete="off" placeholder="username or DOMAIN\username"></label>
+          <label class="field">Password, if required by the account<input id="auth-password" type="password" autocomplete="off" placeholder="May be empty"></label>
+          <button id="auth-check" type="button" disabled>Verify account</button>
         </fieldset>
-        <p>Na Windows server sa účet posiela ako DOMENA\meno. Musí byť zaregistrovaný v serverovom UserIdent; nejde o priame Windows SSO/ADS. Heslo môže zostať prázdne, ak ho účet nevyžaduje. Údaje sa neukladajú a polia sa po overení alebo zatvorení vyčistia. Profil 8.1 používa UTF-8 bez nahrádzania znakov. Overenie účtu ešte nepotvrdzuje prístup k modelom.</p>
+        <p>The account is sent to the Windows server as DOMAIN\username. It must be registered in the server's UserIdent; this is not direct Windows SSO/ADS. The password may be empty if the account does not require one. Credentials are not saved, and fields are cleared after verification or closing the dialog. Profile 8.1 uses UTF-8 without replacing characters. Verifying the account does not confirm access to models.</p>
         <p id="auth-status" role="status" aria-live="polite"></p>
       </section>
       </details>

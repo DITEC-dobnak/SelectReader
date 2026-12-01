@@ -62,7 +62,7 @@ public static class ExportFolder {
     try {
       uint flags; dialog.GetOptions(out flags);
       dialog.SetOptions(flags | 0x20 | 0x40); // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
-      dialog.SetTitle("Select Reader - Vybrať cieľový priečinok");
+      dialog.SetTitle("Select Reader - Select destination folder");
       int hr = dialog.Show(BrowserOwner());
       if (hr == unchecked((int)0x800704C7)) return null; // User cancelled.
       Marshal.ThrowExceptionForHR(hr);
@@ -86,15 +86,15 @@ async function runShell(command, env = process.env) {
 }
 
 export async function chooseExportFolder() {
-  if (process.platform !== 'win32') throw new Error('Výber priečinka je dostupný vo Windows.');
+  if (process.platform !== 'win32') throw new Error('The folder picker is available on Windows.');
   const stdout = await runShell('[Console]::Write([ExportFolder]::Choose())');
   return stdout || null;
 }
 
 export async function openExportFolder(folder, createDefault) {
-  if (process.platform !== 'win32') throw new Error('Otvorenie priečinka je dostupné vo Windows.');
+  if (process.platform !== 'win32') throw new Error('Opening folders is available on Windows.');
   if (createDefault) await mkdir(folder, { recursive: true });
-  if (!(await stat(folder)).isDirectory()) throw new Error('Cieľ exportu nie je priečinok.');
+  if (!(await stat(folder)).isDirectory()) throw new Error('The export destination is not a folder.');
   const opened = await runShell(`
 $folder = $env:SELECT_READER_OPEN_FOLDER
 $explorer = Join-Path $env:WINDIR 'explorer.exe'
@@ -116,6 +116,6 @@ do {
 } while ($deadline.Elapsed.TotalSeconds -lt 6)
 if ($found) { [Console]::Write('background') }
 `, { ...process.env, SELECT_READER_OPEN_FOLDER: path.resolve(folder) });
-  if (opened === 'background') throw new Error('Priečinok je otvorený, ale Windows ponechal Prieskumníka na pozadí. Klikni naň na paneli úloh.');
-  if (opened !== 'foreground') throw new Error('Prieskumník nepotvrdil otvorenie cieľového priečinka. Skontroluj jeho okno na paneli úloh.');
+  if (opened === 'background') throw new Error('The folder is open, but Windows left File Explorer in the background. Click it on the taskbar.');
+  if (opened !== 'foreground') throw new Error('File Explorer did not confirm opening the destination folder. Check its window on the taskbar.');
 }

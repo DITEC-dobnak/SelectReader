@@ -49,6 +49,12 @@ test('preserves Windows-1250 Slovak labels and requires a negotiated supported c
   assert.equal(attributes.attributes.Text, 'Šablóna');
 });
 
+test('unsupported attribute types report English warnings without translating attribute names or bytes', () => {
+  const result = decodeNativeAttributes([attribute('_Ent2_Popis', 'x', Buffer.from([0, 0xff]))]);
+  assert.deepEqual(result.attributes, { Popis: '[2 B: 00ff]' });
+  assert.deepEqual(result.warnings, ['Popis: unsupported type x; showing the original bytes.']);
+});
+
 test('reads text documents and RTF as inert text, including escaped accents and Unicode', () => {
   assert.equal(documentText(Buffer.from('plain <script>text</script>')), 'plain <script>text</script>');
   assert.equal(rtfText(String.raw`{\rtf1\ansi{\fonttbl{\f0 Arial;}}Text \'8aabl\'f3na\par \u381?iados\u357?.}`),
@@ -139,7 +145,7 @@ test('diagram detail uses a 60-second idle timeout without changing other detail
   };
   for (const [nativeClass, override] of [['_Ent2_UseCaseDiagram'], ['_Ent2_UseCase'], ['_Ent2_ClassDiagram', 8000]]) {
     await assert.rejects(loadNativeDetail(selection, { nativeClass }, null,
-      { ...options, ...(override ? { timeoutMs: override } : {}) }), /Priame načítanie modelov zlyhalo/);
+      { ...options, ...(override ? { timeoutMs: override } : {}) }), /Direct model loading failed/);
   }
   assert.deepEqual(timeouts, [[60000, true], [15000, true], [8000, true]]);
 });

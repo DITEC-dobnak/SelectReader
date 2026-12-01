@@ -13,7 +13,7 @@ export function planPages(entries, root) {
   for (const entry of [...entries].sort((a,b) => a.name.localeCompare(b.name, 'sk') || a.id.localeCompare(b.id))) {
     const folder = folders.get(entry.type) ?? `${safeName(entry.type)}s`;
     const limit = Math.min(180, 240 - path.join(root, folder, 'x.md').length);
-    if (limit < 12) throw new Error('Výstupná cesta je príliš dlhá.');
+    if (limit < 12) throw new Error('The output path is too long.');
     let file;
     for (let n = 1; ; n++) {
       const suffix = n === 1 ? '' : ` (${n})`;
@@ -85,7 +85,7 @@ export function indexes(selection, pages, eventCount, otherCount) {
   }
   root.push('', `- ${link('index.md','Events.md',`Events (${eventCount})`)}`, `- ${link('index.md','Other classes.md',`Other classes (${otherCount})`)}`);
   const warnings=pages.filter(p=>p.unplacedCount);
-  if(warnings.length)root.push('','## Upozornenia – kroky bez overeného poradia','',
+  if(warnings.length)root.push('','## Warnings – steps without verified order','',
     ...warnings.map(p=>`- ${link('index.md',p.file,p.name)}: ${p.unplacedCount}`));
   result.set('index.md',root);
   return result;
@@ -134,7 +134,7 @@ export function renderPage(p,d,ctx) {
   const u=d.diagram.uml,symbols=d.diagram.symbols;
   const lines=[`# ${md(p.name)}`,'',...meta(selection)];
   if(u?.kind==='sequence') {
-    if(u.participants.length) lines.push(`- Participants: ${u.participants.map(a=>md(a.systemBoundary?'Systém':a.name)).join(', ')}`);
+    if(u.participants.length) lines.push(`- Participants: ${u.participants.map(a=>md(a.systemBoundary?'System':a.name)).join(', ')}`);
     lines.push(`- Statements: ${u.stepCount}, messages: ${u.messageCount}`);
   } else lines.push(`- Type: ${p.type}`);
   for(const key of ['Description','Notes','Documentation','PreConditions','PostConditions']) if(d.attributes[key]?.trim())
@@ -188,10 +188,10 @@ export function renderPage(p,d,ctx) {
   } else if(u?.kind==='sequence') {
     lines.push('','## Specification','');
     const code=['sequenceDiagram'];
-    for(const a of u.participants) code.push(`  participant p${a.id} as ${mm(a.systemBoundary?'Systém':a.name)}`);
-    if(u.unplacedCount) lines.push(`> Upozornenie: ${u.unplacedCount} z ${u.stepCount} krokov nemá overené poradie. Sú uvedené samostatne a nie sú zakreslené v časovej osi.`, '');
+    for(const a of u.participants) code.push(`  participant p${a.id} as ${mm(a.systemBoundary?'System':a.name)}`);
+    if(u.unplacedCount) lines.push(`> Warning: ${u.unplacedCount} of ${u.stepCount} steps have no verified order. They are listed separately and are not shown on the timeline.`, '');
     for(const r of [...numberedRows(u.rows,symbols),...(u.unplaced??[])]) {
-      if(r===u.unplaced?.[0])lines.push('','### Kroky bez overeného poradia','');
+      if(r===u.unplaced?.[0])lines.push('','### Steps without verified order','');
       const indent='  '.repeat(r.depth??0);
       if(r.kind==='note') lines.push(`${indent}- ${r.number?`${r.number} `:''}${mention(r.text).replace(/\r?\n/g,`\n${indent}  `)}`);
       else if(r.kind==='probe') {

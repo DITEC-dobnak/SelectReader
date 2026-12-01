@@ -97,7 +97,7 @@ export function frameBody(frame, opcode) {
   if (frame.readUInt16BE(6) !== opcode) throw new Error('Unexpected Enabler response operation.');
   const status = frame.toString('ascii', 28, 32);
   if (!/^\d{4}$/.test(status)) throw new Error('Unsupported Enabler status/profile.');
-  if (status !== '7000') throw Object.assign(new Error(`Databázový server odmietol požiadavku (kód ${Number(status)}).`),
+  if (status !== '7000') throw Object.assign(new Error(`The database server rejected the request (code ${Number(status)}).`),
     { code: 'BROKER_REJECTED', serverCode: Number(status) });
   // The supported 8.1 profile advertises Windows Server 2012 (OS id 19).
   if (frame.readUInt32BE(32) !== 19) throw Object.assign(
@@ -304,9 +304,9 @@ class Frames {
 
 export function validateEndpoint(server, port) {
   if (typeof server !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,252}$/i.test(server))
-    throw Object.assign(new Error('Zadajte názov servera alebo IPv4 adresu, nie URL či cestu.'), { status: 400 });
+    throw Object.assign(new Error('Enter a server name or IPv4 address, not a URL or path.'), { status: 400 });
   if (!Number.isInteger(port) || port < 1 || port > 65535)
-    throw Object.assign(new Error('Neplatný port brokera.'), { status: 400 });
+    throw Object.assign(new Error('Invalid broker port.'), { status: 400 });
 }
 
 export async function withConnection(server, { port = 9700, timeoutMs = 5000, secure = false, ca, idleTimeout = false, signal, assignRequestNumber = true } = {}, action) {
@@ -323,9 +323,9 @@ export async function withConnection(server, { port = 9700, timeoutMs = 5000, se
   let timer;
   const arm = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => frames.fail(Object.assign(new Error(`Priame TCP pripojenie neodpovedalo do ${timeoutMs} ms.`), { code: 'TCP_TIMEOUT' })), timeoutMs);
+    timer = setTimeout(() => frames.fail(Object.assign(new Error(`The direct TCP connection did not respond within ${timeoutMs} ms.`), { code: 'TCP_TIMEOUT' })), timeoutMs);
   };
-  const abort = () => frames.fail(Object.assign(new Error('Čítanie bolo zrušené.'), { code: 'ABORT_ERR' }));
+  const abort = () => frames.fail(Object.assign(new Error('Reading was cancelled.'), { code: 'ABORT_ERR' }));
   signal?.addEventListener('abort', abort, { once: true });
   arm();
   try {
@@ -397,7 +397,7 @@ export async function authenticationInfo(server, options = {}) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (!process.argv[2]) { console.error('Použitie: node direct-broker.mjs <server>'); process.exitCode = 1; }
+  if (!process.argv[2]) { console.error('Usage: node direct-broker.mjs <server>'); process.exitCode = 1; }
   else listDatastores(process.argv[2]).then(result => {
     console.log(JSON.stringify(result, null, 2));
   }).catch(error => { console.error(error.message); process.exitCode = 1; });

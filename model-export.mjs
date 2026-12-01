@@ -25,14 +25,14 @@ const maxConcurrentReads = 20;
 export async function exportModel(selection, base, {
   signal: externalSignal, progress = () => {}, catalog = loadNativeCatalog, session = withNativeDetails, resume, waitForRetry = delay, concurrency = maxConcurrentReads,
 } = {}) {
-  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > maxConcurrentReads) throw new RangeError(`Počet súbežných čítaní musí byť 1 až ${maxConcurrentReads}.`);
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > maxConcurrentReads) throw new RangeError(`The number of concurrent reads must be between 1 and ${maxConcurrentReads}.`);
   const stop = new AbortController();
   const signal = externalSignal ? AbortSignal.any([externalSignal, stop.signal]) : stop.signal;
   const check = () => signal?.throwIfAborted();
   check();
-  progress({ phase:'index', current:'Načítavam úplný zoznam diagramov', done:0, total:0 });
+  progress({ phase:'index', current:'Loading the complete list of diagrams', done:0, total:0 });
   const index = await catalog(selection, { diagramsOnly:true, signal });
-  if (!index.complete || index.modelId !== selection.modelId) throw new Error('Zoznam diagramov nie je úplný alebo sa zmenil model. Export sa nepublikoval.');
+  if (!index.complete || index.modelId !== selection.modelId) throw new Error('The diagram list is incomplete or the model has changed. The export was not published.');
   await mkdir(base,{recursive:true});
   const run = resume ?? await mkdtemp(path.join(base,'.reader-export-'));
   const created = (await stat(run)).birthtime;
@@ -43,7 +43,7 @@ export async function exportModel(selection, base, {
   const pages=planPages(index.entries,path.join(staging,modelName));
   const fingerprint=createHash('sha256').update(JSON.stringify([2,sortedKey(selection),index.contextId,pages.map(p=>[p.id,p.name,p.type])])).digest('hex');
   const manifest=path.join(work,'manifest.json');
-  if(resume && (await json(manifest)).fingerprint!==fingerprint) throw new Error('Model alebo zoznam diagramov sa zmenil. Spusť nový export.');
+  if(resume && (await json(manifest)).fingerprint!==fingerprint) throw new Error('The model or diagram list has changed. Start a new export.');
   if(!resume) await writeFile(manifest,JSON.stringify({fingerprint}),{flag:'wx'});
   const lookup=new Map(pages.map(p=>[p.id,p])), byName=Map.groupBy(pages,p=>p.name);
   const usage=new Map(), operations=new Map(), messages=new Map(), events=new Map(), others=new Map();
@@ -55,7 +55,7 @@ export async function exportModel(selection, base, {
     let cursor = 0, retries = 0;
     while (cursor < rows.length) {
       check();
-      const report = () => notify(phase, rows[cursor].name + (retries ? ` · pokus ${retries+1}/11` : ''), phase==='read' ? saved : offset+cursor, total);
+      const report = () => notify(phase, rows[cursor].name + (retries ? ` · attempt ${retries+1}/11` : ''), phase==='read' ? saved : offset+cursor, total);
       report();
       try {
         await session(selection,index.contextId,async read=>{
@@ -96,7 +96,7 @@ export async function exportModel(selection, base, {
         await readBatch(batch,'read',0,pages.length,async (p,read)=>{
         const detail=await read(p);
         check();
-        if(!detail.diagram) throw new Error(`Chýba obsah diagramu ${p.name}.`);
+        if(!detail.diagram) throw new Error(`Missing diagram content for ${p.name}.`);
         await writeFile(`${dataFile(p)}.tmp`,JSON.stringify(compact(detail)));
         await rename(`${dataFile(p)}.tmp`,dataFile(p));
         saved++;
@@ -128,12 +128,12 @@ export async function exportModel(selection, base, {
         const d=await read(e);
         if(e.nativeClass==='_Ent2_Event') events.set(e.id,{name:e.name,description:d.attributes.Description});
         else if(e.nativeClass==='_Ent2_Operation') {
-          if(d.owners?.length!==1) throw new Error(`Nejednoznačná trieda operácie: ${e.name}`);
+          if(d.owners?.length!==1) throw new Error(`Ambiguous operation class: ${e.name}`);
           const owner=d.owners[0], c=others.get(owner.id)??(await read(owner)).exportClass;
-          if(!c.operations.some(op=>op.id===e.id))throw new Error(`Operácia sa nenašla na triede: ${e.name}`);
+          if(!c.operations.some(op=>op.id===e.id))throw new Error(`Operation not found on the class: ${e.name}`);
           others.set(owner.id,c);
           for(const op of c.operations)operations.set(op.id,{file:'Other classes.md'});
-        } else throw new Error(`Nepodporovaný cieľ správy: ${e.type}`);
+        } else throw new Error(`Unsupported message target: ${e.type}`);
     });
   }
   for(const [id,fragment] of operationAnchors(others.values()))operations.get(id).fragment=fragment;
@@ -167,10 +167,10 @@ export class ExportJob {
   constructor(base, execute=exportModel, wait=delay) { this.base=base; this.execute=execute; this.wait=wait; this.state={phase:'idle'}; }
   start(reader,resume=false,base=this.base) {
     if(this.controller || !reader.selection?.modelId)
-      throw Object.assign(new Error('Export vyžaduje otvorený model s identifikátorom a voľný exportér.'),{status:409});
+      throw Object.assign(new Error('Export requires an open model with an identifier and an idle exporter.'),{status:409});
     const selection={...reader.selection}, key=JSON.stringify(sortedKey(selection));
     const run=resume && this.key===key ? this.state.run : undefined;
-    if(resume&&!run)throw Object.assign(new Error('Pre tento model nie je rozpracovaný export.'),{status:409});
+    if(resume&&!run)throw Object.assign(new Error('There is no unfinished export for this model.'),{status:409});
     this.key=key;
     const controller=this.controller=new AbortController();
     const startedAt=Date.now(), elapsedMs=resume ? this.state.elapsedMs : 0;
@@ -191,5 +191,5 @@ export class ExportJob {
     }).finally(()=>{this.controller=null;});
     return this.state;
   }
-  cancel() { this.controller?.abort(new Error('Export bol zastavený.')); }
+  cancel() { this.controller?.abort(new Error('Export was stopped.')); }
 }

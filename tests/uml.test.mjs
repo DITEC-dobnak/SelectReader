@@ -1,8 +1,603 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classDiagramData, sequenceDiagramData } from '../uml-data.mjs';
+import { classDiagramData, sequenceDiagramData, stateDiagramData } from '../uml-data.mjs';
 import { classLayout, classRoute, crossingPath, renderUml, sequenceLayout } from '../web/uml.mjs';
-import { textMatches } from '../web/diagram.mjs';
+import { Diagram, bpmnLayout, connectorPoints, graphicsLayout, stateLayout, textMatches } from '../web/diagram.mjs';
+
+function stateSymbols() {
+  const node = (id,name,position)=>({id,nativeClass:'_Ent2_SDCompositeState',target:null,endpoints:[],
+    fields:{Type:'SD::Composite State',Name:'SD::Composite State',Position:position,Width:'600',Height:'300',
+      StateSymbolType:'0',ViewShowName:'true',UseThis:'false',HasShadow:'true',HasGradient:'true'},
+    relations:[{role:'_Ent2_SDBasicState_To_State',item:{id:`state-${id}`,name,nativeClass:'_Ent2_State'}}]});
+  return [
+    {id:'parent',nativeClass:'_Ent2_SDParent',fields:{Type:'SD::Parent',Name:'SD::Parent',Position:'0 0',Width:'600',Height:'300'},
+      target:null,endpoints:[],relations:[]},
+    node('new','New','996 228'),node('submitted','Submitted','1008 597'),
+    node('incomplete','Incomplete','1032 918'),node('completed','Completed','885 1209'),
+    node('review','Review proposal with an intentionally long name','2187 906'),
+  ];
+}
+const stateOwner = [{role:'_Ent2_StateDiagram_To_ParentSD',item:{id:'owner',name:'Submission',nativeClass:'_Ent2_Class'}}];
+function stateTransition(id,start,end,fields={}) {
+  return {id,nativeClass:'_Ent2_SDTransition',target:{id:`transition-${id}`,name:'Transition123'},
+    fields:{Type:'SD::Transition',Name:'SD::Transition','Dictionary Item Name':'Transition123',ViewShowName:'true',...fields},
+    endpoints:[{id:end},{id:start}],relations:[
+      {role:'_Ent2_To_To_End',item:{id:end}},{role:'_Ent2_From_To_Start',item:{id:start}},
+    ]};
+}
+
+test('concurrent state regions retain stored order, translate local children and keep backgrounds behind connections', t => {
+  const svg = mockSvg(t);
+  svg.replaceChildren = () => {svg.children = [];};
+  svg.classList = {toggle(){}};
+  const parent = stateSymbols().find(s=>s.id==='new');
+  parent.fields = {...parent.fields,Position:'477 285',StateSymbolType:'2'};
+  parent.relations.push(...['first','second'].map(id=>({role:'_Ent2_ParentCompositeState_To_ChildConcurrentState',item:{id}})));
+  const region = (id,name)=>({id,nativeClass:'_Ent2_SDConcurrentState',target:null,endpoints:[],
+    fields:{Type:'SD::Concurrent State',Position:'0 0',Width:'600',Height:'150'},
+    relations:[{role:'_Ent2_ChildConcurrentState_To_ParentCompositeState',item:{id:'new'}},
+      {role:'_Ent2_SDBasicState_To_State',item:{id:`state-${id}`,name}}]});
+  const children = ['submitted','completed'].map((id,i)=>{
+    const node = stateSymbols().find(s=>s.id===id);
+    return {...node,fields:{...node.fields,Position:i ? '144 39' : '126 57'},relations:[
+      ...node.relations,{role:'_Ent2_SDCompositeState_To_ParentConcurrentState',item:{id:i ? 'second' : 'first'}},
+    ]};
+  });
+  const input = [children[1],region('second','State2'),parent,children[0],region('first','State1')];
+  const before = JSON.stringify(input), placed = stateLayout(input,stateOwner);
+  const g = id=>placed.find(s=>s.id===id).geometry;
+  assert.deepEqual([g('new').x,g('new').y,g('new').height],[477,285,360]);
+  assert.deepEqual([g('submitted').x,g('submitted').y],[603,402]);
+  assert.deepEqual([g('completed').x,g('completed').y],[621,534]);
+  assert.equal(g('first').y,345);
+  assert.equal(g('second').y,495);
+  const loop = stateTransition('nested-loop','completed','submitted',{Waypoints:'258 519 258 375'});
+  const loopRoute = connectorPoints(loop,placed);
+  assert.deepEqual(loopRoute.slice(1,-1),[[258,579],[258,435]]);
+  const bar = {id:'nested-bar',nativeClass:'_Ent2_SDSynchronizationBar',fields:{Position:'1242 327',Width:'15',Height:'90'},relations:[]};
+  const join = stateTransition('join','submitted','nested-bar');
+  join.relations[0].role = '_Ent2_To_To_SynchronizationBarEnd';
+  const withBar = stateLayout([...input,bar,join],stateOwner);
+  assert.equal(withBar.find(s=>s.id==='nested-bar').geometry.y,387);
+  assert.equal(JSON.stringify(input),before);
+  const view = {svg,notice:{textContent:''},container:{dispatchEvent(){}},traceAssociation(){},clearLabels(){},fit(){}};
+  Diagram.prototype.render.call(view,{symbols:input,relations:stateOwner});
+  const backgrounds = svg.children[0].children;
+  assert.equal(backgrounds.length,3);
+  assert.ok(backgrounds[0].children.some(n=>n.attrs.class==='graphics-divider'));
+  const regions = backgrounds.filter(n=>n.attrs.class?.includes('state-region'));
+  assert.equal(regions.filter(n=>n.children.some(s=>s.attrs['stroke-dasharray'])).length,1);
+  assert.equal(stateLayout(input.filter(s=>s.id!=='new'),stateOwner).find(s=>s.id==='submitted').geometry,null);
+});
+
+test('synchronization transitions use explicit bar roles rather than endpoint enumeration order', t => {
+  const svg = mockSvg(t);
+  svg.replaceChildren = () => {svg.children = [];};
+  svg.classList = {toggle(){}};
+  const bar = {id:'bar',nativeClass:'_Ent2_SDSynchronizationBar',target:null,endpoints:[],relations:[],
+    fields:{Type:'Synchronization Bar',Position:'1500 597',Width:'15',Height:'90'}};
+  const incoming = stateTransition('incoming','submitted','bar');
+  incoming.relations[0].role = '_Ent2_To_To_SynchronizationBarEnd';
+  const outgoing = stateTransition('outgoing','bar','review');
+  outgoing.relations[1].role = '_Ent2_From_To_SynchronizationBarStart';
+  const input = [...stateSymbols(),bar,incoming,outgoing],placed=stateLayout(input,stateOwner);
+  const arriving = connectorPoints(incoming,placed),leaving=connectorPoints(outgoing,placed);
+  assert.ok(Math.abs(arriving.at(-1)[0]-1500)<1e-8);
+  assert.ok(Math.abs(leaving[0][0]-1515)<1e-8);
+  assert.ok(leaving.at(-1)[0]>leaving[0][0]);
+  const notice={textContent:''},view={svg,notice,container:{dispatchEvent(){}},traceAssociation(){},clearLabels(){},fit(){}};
+  Diagram.prototype.render.call(view,{symbols:input,relations:stateOwner});
+  const group=svg.children.find(n=>n.attrs.class==='symbol state-bar');
+  assert.equal(group.children.length,1);
+  assert.equal(group.children[0].attrs.class,'state-bar-shape');
+  assert.equal(group.children[0].attrs.width,15);
+  assert.equal(notice.textContent,'');
+});
+
+test('result states use semantic names and compact double circles with transitions ending on their border', t => {
+  const svg = mockSvg(t);
+  svg.replaceChildren = () => {svg.children = [];};
+  svg.classList = {toggle(){}};
+  const result = {id:'result',nativeClass:'_Ent2_SDResultState',target:null,endpoints:[],
+    fields:{Type:'SD::Result State',Position:'1500 1000',Width:'600',Height:'300',ViewShowName:'true',HasShadow:'true'},
+    relations:[{role:'_Ent2_SDBasicState_To_State',item:{id:'error-state',name:'Chyba - 99'}}]};
+  const edge = stateTransition('failure','submitted','result');
+  const input = [...stateSymbols(),result,edge], placed = stateLayout(input,stateOwner);
+  const symbol = placed.find(s=>s.id==='result');
+  assert.deepEqual([symbol.geometry.x,symbol.geometry.y,symbol.geometry.width,symbol.geometry.height],[1477.5,977.5,45,45]);
+  assert.equal(symbol.target.id,'error-state');
+  const end = connectorPoints(edge,placed).at(-1);
+  assert.ok(Math.abs(Math.hypot(end[0]-1500,end[1]-1000)-22.5)<1e-8);
+  const notice = {textContent:''},view = {svg,notice,container:{dispatchEvent(){}},traceAssociation(){},clearLabels(){},fit(){}};
+  Diagram.prototype.render.call(view,{symbols:input,relations:stateOwner});
+  const group = svg.children.find(n=>n.attrs.class?.includes('state-result'));
+  assert.equal(group.dataset.target,'error-state');
+  assert.equal(group.children.filter(n=>n.tag==='circle'&&n.attrs.class!=='graphics-shadow').length,2);
+  assert.equal(group.children.find(n=>n.tag==='text').children[0].textContent,'Chyba - 99');
+  assert.equal(group.children.some(n=>n.tag==='rect'),false);
+  result.fields.ViewShowName='false';
+  Diagram.prototype.render.call(view,{symbols:input,relations:stateOwner});
+  assert.equal(svg.children.find(n=>n.attrs.class?.includes('state-result')).children.some(n=>n.tag==='text'),false);
+  assert.equal(notice.textContent,'');
+});
+
+test('state event/action blocks enrich transition captions without reading hidden blocks', async () => {
+  const visible = stateTransition('visible','new','submitted');
+  const hidden = stateTransition('hidden','new','submitted',{ViewShowEAB:'false'});
+  const block = {id:'block',name:'Event Action Block1'}, calls = [];
+  const result = await stateDiagramData([visible,hidden],async item=>{
+    calls.push(item.id);
+    return item.id === visible.target.id
+      ? {attributes:{},relations:[{role:'_Ent2_Transition_To_EventActionBlock',item:block}],warnings:[]}
+      : {attributes:{Text:'Complete application\nincluding attachments'},relations:[],warnings:['Text was decoded.']};
+  });
+  assert.deepEqual(calls,[visible.target.id,'block']);
+  assert.equal(result.symbols[0].eventActionText,'Complete application\nincluding attachments');
+  assert.equal(result.symbols[1].eventActionText,undefined);
+  assert.equal(visible.eventActionText,undefined);
+  assert.deepEqual(result.warnings,['Transition123: Text was decoded.']);
+});
+
+test('concept states render initial dots, background frames and full folded notes linked to transitions', t => {
+  const svg = mockSvg(t);
+  svg.replaceChildren = () => {svg.children = [];};
+  svg.classList = {toggle(){}};
+  const start = {id:'start',nativeClass:'_Ent2_SDStartState',target:null,endpoints:[],
+    fields:{Type:'SD::Start State',Position:'1121 100',Width:'600',Height:'300',ViewShowName:'true'},
+    relations:[{role:'_Ent2_SDBasicState_To_State',item:{id:'initial-state',name:'Created'}}]};
+  const frame = {id:'frame',nativeClass:'_Ent2_FrameBox',target:null,endpoints:[],relations:[],
+    fields:{Type:'Frame Box',Name:'Frame Box',Position:'100 50',Width:'2600',Height:'2000'}};
+  const text = 'Heading\n\n'+Array.from({length:8},(_,i)=>`Full note line ${i+1}`).join('\n');
+  const note = {id:'note',nativeClass:'_Ent2_Note',target:null,endpoints:[],relations:[],
+    fields:{Type:'Note',Name:'Note',Text:text,Position:'1500 100',Width:'900',Height:'600',
+      ViewFrame:'true',HasGradient:'true',HasShadow:'true'}};
+  const transition = {...stateTransition('initial','start','new'),eventActionText:'Application is complete'};
+  const link = noteLink('attachment','initial','note');
+  const input = [...stateSymbols(),start,note,transition,frame,link];
+  const notice = {textContent:''}, view = {svg,notice,container:{dispatchEvent(){}},traceAssociation(){},clearLabels(){},fit(){}};
+  Diagram.prototype.render.call(view,{symbols:input,relations:stateOwner});
+  assert.equal(svg.children[0].children[0].attrs.class,'symbol state-frame');
+  assert.equal(svg.children[0].children[0].children[0].attrs.class,'state-frame-box');
+  const marker = svg.children.find(n=>n.attrs.class==='symbol state-start');
+  assert.equal(marker.children[0].tag,'circle');
+  assert.equal(marker.children[0].attrs.r,15);
+  assert.equal(marker.dataset.target,'initial-state');
+  const renderedNote = svg.children.find(n=>n.attrs.class==='symbol graphics-symbol state-note');
+  assert.ok(renderedNote.children.some(n=>n.tag==='path'&&n.attrs.class==='graphics-shape'));
+  const lines = renderedNote.children.find(n=>n.tag==='text').children.map(n=>n.textContent);
+  assert.equal(lines.length,10);
+  assert.equal(lines[1],'');
+  assert.equal(lines.at(-1),'Full note line 8');
+  assert.equal(svg.children[1].children.filter(n=>n.attrs.class==='edge note-link').length,1);
+  assert.equal(svg.children.at(-1).children[0].children[0].textContent,'Application is complete');
+  assert.equal(notice.textContent,'');
+  const symbols = stateLayout(input,stateOwner), route = connectorPoints(transition,symbols);
+  const points = connectorPoints(link,symbols);
+  assert.equal(points[0][0],route[0][0]);
+  assert.ok(points[0][1]>route[0][1]&&points[0][1]<route.at(-1)[1]);
+  assert.equal(points.at(-1)[0],1500);
+  link.fields.Waypoints='1400 300 1121 180';
+  const saved = connectorPoints(link,symbols);
+  assert.deepEqual(saved[0],[1121,180]);
+  assert.ok(saved.some(p=>p[0]===1400&&p[1]===300));
+  assert.equal(connectorPoints(link,symbols.filter(s=>s.id!=='start')),null);
+});
+
+test('state action caption offsets follow the transition direction rather than global diagram axes', t => {
+  const svg = mockSvg(t);
+  svg.replaceChildren = () => {svg.children = [];};
+  svg.classList = {toggle(){}};
+  const transition = {...stateTransition('initial','new','submitted',{NamePositionData:'4 1 5000 0 120'}),eventActionText:'Submit'};
+  const view = {svg,notice:{textContent:''},container:{dispatchEvent(){}},traceAssociation(){},clearLabels(){},fit(){}};
+  Diagram.prototype.render.call(view,{symbols:[...stateSymbols(),transition],relations:stateOwner});
+  const label = svg.children.at(-1).children[0];
+  assert.ok(Math.abs(label.attrs.x-1029)<1e-8);
+  assert.ok(Math.abs(label.attrs.y-440.5)<1e-8);
+});
+
+test('multi-segment state captions use the saved segment and its fractional distance rather than total route length', t => {
+  const svg = mockSvg(t);
+  svg.replaceChildren = () => {svg.children = [];};
+  svg.classList = {toggle(){}};
+  const edge = {...stateTransition('outer','new','review',{
+    Waypoints:'900 500 900 1700 1800 1700 1800 950',NamePositionData:'4 3 2500 0 -60',
+  }),eventActionText:'Restore'};
+  const view = {svg,notice:{textContent:''},container:{dispatchEvent(){}},traceAssociation(){},clearLabels(){},fit(){}};
+  Diagram.prototype.render.call(view,{symbols:[...stateSymbols(),edge],relations:stateOwner});
+  const caption = svg.children.at(-1).children[0];
+  assert.equal(caption.attrs.x,1141);
+  assert.equal(caption.attrs.y,1628);
+  assert.equal(caption.attrs['data-connection'],'outer');
+  edge.fields.NamePositionData='4 1 5000 0 -60';
+  Diagram.prototype.render.call(view,{symbols:[...stateSymbols(),edge],relations:stateOwner});
+  const first = svg.children.at(-1).children[0];
+  assert.ok(first.attrs.y<600);
+});
+
+test('state layout resolves inherited semantic names, fits labels and keeps saved positions', t => {
+  mockSvg(t);
+  const input = stateSymbols(), before = JSON.stringify(input);
+  const placed = stateLayout(input,stateOwner);
+  const first = placed.find(s=>s.id==='new'), review = placed.find(s=>s.id==='review');
+  assert.equal(first.target.id,'state-new');
+  assert.equal(first.fields['Dictionary Item Name'],'New');
+  assert.deepEqual([first.geometry.x,first.geometry.y,first.geometry.width,first.geometry.height],[996,228,250,80]);
+  assert.ok(review.geometry.width>250 && review.geometry.width>review.target.name.length*8);
+  assert.equal(placed[0].target.id,'owner');
+  assert.equal(placed[0].fields['Dictionary Item Name'],'Submission');
+  assert.equal(stateLayout(input)[0].geometry,null);
+  assert.equal(JSON.stringify(input),before);
+});
+
+test('state transitions keep direction and global bends while separating reciprocal ports', t => {
+  mockSvg(t);
+  const down = stateTransition('down','incomplete','completed');
+  const up = stateTransition('up','completed','incomplete');
+  const bent = stateTransition('bent','incomplete','review',{Waypoints:'1191 1176 2352 1188'});
+  const symbols = stateLayout([...stateSymbols(),down,up,bent],stateOwner);
+  const downPoints = connectorPoints(down,symbols), upPoints = connectorPoints(up,symbols);
+  assert.equal(downPoints[0][0],downPoints.at(-1)[0]);
+  assert.equal(upPoints[0][0],upPoints.at(-1)[0]);
+  assert.notEqual(downPoints[0][0],upPoints[0][0]);
+  assert.ok(downPoints[0][1]<downPoints.at(-1)[1]);
+  assert.ok(upPoints[0][1]>upPoints.at(-1)[1]);
+  const points = connectorPoints(bent,symbols);
+  assert.deepEqual(points.slice(1,-1),[[1191,1176],[2352,1188]]);
+  assert.equal(points[0][0],1191);
+  assert.equal(points.at(-1)[0],2352);
+  const initial = connectorPoints(stateTransition('initial','new','submitted'),symbols);
+  assert.ok(Math.abs(initial[0][1]-308)<1e-8);
+  assert.ok(Math.abs(initial.at(-1)[1]-597)<1e-8);
+});
+
+test('state rendering shows the owning class, styled semantic states and open transition arrows', t => {
+  const svg = mockSvg(t);
+  svg.replaceChildren = () => {svg.children = [];};
+  svg.classList = {toggle(){}};
+  const notice = {textContent:''};
+  const view = {svg,notice,container:{dispatchEvent(){}},traceAssociation(){},clearLabels(){},fit(){}};
+  const automatic = stateTransition('auto','new','submitted');
+  const named = stateTransition('named','submitted','review',{'Dictionary Item Name':'Approve'});
+  Diagram.prototype.render.call(view,{symbols:[...stateSymbols(),automatic,named],relations:stateOwner});
+  const parent = svg.children.find(n=>n.dataset.target==='owner');
+  assert.equal(parent.children[0].attrs.class,'state-title');
+  assert.equal(parent.children[0].children[0].textContent,'Submission');
+  const states = svg.children.filter(n=>n.attrs.class==='symbol graphics-symbol state-symbol');
+  assert.equal(states.length,5);
+  assert.ok(states.every(n=>n.children.some(s=>s.attrs.class==='graphics-shape' && s.attrs.rx===24)));
+  assert.equal(states[0].dataset.target,'state-new');
+  const edges = svg.children[0].children;
+  assert.equal(edges.filter(n=>n.tag==='polyline' && n.attrs.class==='edge').length,2);
+  assert.equal(edges.filter(n=>n.attrs.class==='connection-hit').length,2);
+  const arrows = edges.filter(n=>n.tag==='path');
+  assert.equal(arrows.length,2);
+  assert.ok(arrows.every(n=>!n.attrs.d.endsWith('Z')));
+  const labels = svg.children.at(-1).children;
+  assert.equal(labels.length,1);
+  assert.equal(labels[0].children[0].textContent,'Approve');
+  assert.equal(labels[0].attrs['data-connection'],'named');
+  assert.ok(arrows.every(n=>['auto','named'].includes(n.attrs['data-connection'])));
+  assert.equal(notice.textContent,'');
+});
+
+test('Fit diagram keeps long states inside the visible area beside right and bottom inspectors', () => {
+  for (const [dock,divider,visibleWidth,visibleHeight,inspector] of [
+    ['right',{left:600,top:50,width:6,height:600},500,600],
+    ['bottom',{left:100,top:450,width:800,height:6},800,400],
+    ['right',{left:0,top:0,width:0,height:0},500,600,{left:600,top:50,width:36,height:600}],
+  ]) {
+    const view = {data:{symbols:[]},initial:[100,200,1000,800],
+      container:{parentElement:{dataset:{dock}}},inspectorDivider:{getBoundingClientRect:()=>divider},
+      inspector:inspector && {getBoundingClientRect:()=>inspector},
+      svg:{getBoundingClientRect:()=>({left:100,top:50,width:800,height:600})},update(){}};
+    Diagram.prototype.fit.call(view);
+    const [x,y,w,h] = view.box, scale = Math.max(w/800,h/600);
+    assert.ok((100-x)/scale>=0 && (200-y)/scale>=0);
+    assert.ok((1100-x)/scale<=visibleWidth && (1000-y)/scale<=visibleHeight);
+    assert.deepEqual(view.initial,[100,200,1000,800]);
+  }
+});
+
+function graphicsSymbols() {
+  const control = (id,position,width,height,text,fields={}) => ({
+    id,nativeClass:'_Ent2_UserControl',target:null,endpoints:[],
+    fields:{Type:'User Control',Name:'Button',Text:text,Position:position,Width:String(width),Height:String(height),
+      UseThis:'false',HasGradient:'true',HasShadow:'true',UserControlType:'0',...fields},
+    relations:[{role:'_Ent2_UserControl_To_Form',item:{id:'form'}}],
+  });
+  return [
+    control('home','45 78',378,60,'Úvodná obrazovka',{UseThis:'true',Backcolor:'16728128',Textcolor:'16777215'}),
+    control('button','537 480',414,111,'ŠaŠZ a zriaďovatelia'),
+    {id:'form',nativeClass:'_Ent2_Form',target:null,endpoints:[],relations:[],
+      fields:{Type:'Form',Name:'Page.html',Position:'576 228',Width:'1554',Height:'1338',
+        UseThis:'false',HasGradient:'true',HasShadow:'true',ViewShowName:'true',FormType:'1'}},
+  ];
+}
+
+test('General Graphics controls use form-local content positions below its additional title bar', () => {
+  const input = graphicsSymbols(), before = JSON.stringify(input);
+  const symbols = graphicsLayout(input);
+  assert.deepEqual(symbols.map(s=>[s.id,s.geometry.x,s.geometry.y,s.geometry.width,s.geometry.height]),[
+    ['home',621,366,378,60],['button',1113,768,414,111],['form',576,228,1554,1398],
+  ]);
+  assert.equal(JSON.stringify(input),before);
+  assert.equal(graphicsLayout(input.slice(0,2))[0].geometry,null);
+});
+
+test('General Graphics draws the form behind styled controls with actual text, gradients and shadows', t => {
+  const svg = mockSvg(t);
+  svg.replaceChildren = () => {svg.children = [];};
+  svg.classList = {toggle(){}};
+  const notice = {textContent:''};
+  const view = {svg,notice,container:{dispatchEvent(){}},traceAssociation(){},clearLabels(){},fit(){}};
+  const input = graphicsSymbols();
+  Diagram.prototype.render.call(view,{symbols:input});
+  const frame = svg.children[0].children[0], home = svg.children[2], button = svg.children[3];
+  assert.equal(frame.attrs['aria-label'],'Page.html');
+  const title = frame.children.find(n=>n.tag==='text');
+  assert.equal(title.attrs['text-anchor'],'start');
+  assert.equal(title.attrs.x,580);
+  assert.ok(frame.children.some(n=>n.attrs.class==='graphics-divider' && n.attrs.d==='M 576 288 H 2130'));
+  const texts = group=>group.children.filter(n=>n.tag==='text').flatMap(n=>n.children.map(span=>span.textContent)).join(' ');
+  assert.equal(texts(home),'Úvodná obrazovka');
+  assert.equal(texts(button),'ŠaŠZ a zriaďovatelia');
+  assert.equal(button.dataset.copyText,'ŠaŠZ a zriaďovatelia');
+  assert.equal(home.style['--graphics-base'],'#4040ff');
+  assert.equal(home.style['--graphics-text'],'#ffffff');
+  assert.equal(button.style['--graphics-base'],undefined);
+  for (const group of [frame,home,button]) {
+    assert.ok(group.children.some(n=>n.attrs.class==='graphics-shadow'));
+    const shape = group.children.find(n=>n.attrs.class==='graphics-shape');
+    assert.match(shape.attrs.fill,/^url\(#graphics-gradient-\d+\)$/);
+    const gradient = group.children.find(n=>n.tag==='defs').children[0];
+    assert.equal(gradient.children.length,2);
+  }
+  assert.equal(notice.textContent,'');
+  input[0].fields.UseThis='false';
+  input[0].fields.HasGradient='false';
+  input[0].fields.HasShadow='false';
+  Diagram.prototype.render.call(view,{symbols:input});
+  assert.equal(svg.children[2].style['--graphics-base'],undefined);
+  assert.equal(svg.children[2].children.some(n=>n.tag==='defs'||n.attrs.class==='graphics-shadow'),false);
+  input[0].fields.UseThis='true';
+  input[0].fields.Backcolor='not a color';
+  assert.throws(()=>Diagram.prototype.render.call(view,{symbols:input}),/Unsupported diagram color/);
+});
+
+function bpmnSymbols() {
+  const node = (id,kind,position,width,height,parent,fields={}) => ({
+    id,nativeClass:`_Ent2_BPMN${kind}`,target:{id:`item-${id}`},
+    fields:{Type:`BPMN::${kind}`,Name:`BPMN::${kind}`,Position:position,Width:String(width),Height:String(height),
+      'Dictionary Item Name':id,ViewShowName:'true',...fields},
+    endpoints:[],relations:parent ? [{role:kind === 'Lane' ? '_Ent2_BPMNLane_To_BPMNPool'
+      : `_Ent2_BPMN${kind}_To_BPMNContainerNode`,item:{id:parent}}] : [],
+  });
+  return [
+    node('task','Task','80 265',690,192,'lane'),
+    node('event','StartEvent','360 23',600,300,'lane'),
+    node('gateway','Gateway','425 1058',600,300,'lane'),
+    node('document','Artefact','766 1979',600,300,'lane'),
+    node('xml','Task','180 1287',486,201,'lane'),
+    node('database','Task','367 89',400,201,'other-lane'),
+    node('lane','Lane','40 94',881,2661,'pool',{IsHorizontal:'true'}),
+    node('other-lane','Lane','89 104',2544,2206,'other-pool',{IsHorizontal:'true'}),
+    node('pool','Pool','54 101',1032,2809,null,{IsHorizontal:'true'}),
+    node('other-pool','Pool','1111 103',2703,2371,null,{IsHorizontal:'true'}),
+    node('end','EndEvent','381 2490',600,300,'lane',{ViewShowName:'false'}),
+  ];
+}
+
+function bpmnLink(id,kind,start,end,fields={}) {
+  return {id,nativeClass:`_Ent2_BPMN${kind}`,fields:{Type:`BPMN ${kind}`,Name:`${kind}123`,
+    'Dictionary Item Name':`${kind}123`,ViewShowName:'false',...fields},
+    endpoints:[{id:end},{id:start}],relations:[
+      {role:'_Ent2_EndLink_To_EndNode',item:{id:end}},
+      {role:'_Ent2_StartLink_To_StartNode',item:{id:start}},
+    ]};
+}
+
+function noteLink(id, target, note, fields={}) {
+  return {id,nativeClass:'_Ent2_NoteLink',fields:{Type:'Note Link',Name:'Note Link',...fields},
+    endpoints:[{id:note},{id:target}],relations:[
+      {role:'_Ent2_NoteLink_To_Note',item:{id:note}},
+      {role:'_Ent2_AttachedNoteLink_To_Symbol',item:{id:target}},
+    ]};
+}
+
+test('BPMN renders both saved links to a shared note as dashed lines without arrows or captions', t => {
+  const svg = mockSvg(t);
+  svg.replaceChildren = () => {svg.children = [];};
+  svg.classList = {toggle(){}};
+  const notice = {textContent:''};
+  const view = {svg,notice,container:{dispatchEvent(){}},traceAssociation(){},clearLabels(){},fit(){}};
+  const input = bpmnSymbols(), gateway = input.find(s=>s.id==='gateway');
+  const note = {id:'note',nativeClass:'_Ent2_Note',
+    fields:{Type:'Note',Name:'Note',Text:'Explain these decisions',Position:'800 1500',Width:'300',Height:'225'},
+    endpoints:[],relations:[]};
+  input.push({...gateway,id:'second-gateway',fields:{...gateway.fields,Position:'425 1458'}},note);
+  const links = [noteLink('first','gateway','note'),noteLink('second','second-gateway','note')];
+  Diagram.prototype.render.call(view,{symbols:[...input,...links]});
+  const edges = svg.children[1];
+  const lines = edges.children.filter(n=>n.attrs.class==='edge note-link');
+  assert.equal(lines.length,2);
+  assert.ok(lines.every(n=>n.tag==='polyline' && n.attrs['stroke-dasharray']==='10 6'));
+  assert.equal(edges.children.filter(n=>n.attrs.class==='connection-hit').length,2);
+  assert.deepEqual(lines.map(n=>n.attrs['data-connection']),['first','second']);
+  assert.equal(svg.children.at(-1).children.length,0);
+  assert.equal(notice.textContent,'');
+  const symbols = bpmnLayout(input);
+  for (const [index,link] of links.entries()) {
+    const points = connectorPoints(link,symbols);
+    const source = symbols.find(s=>s.id===['gateway','second-gateway'][index]).geometry;
+    assert.ok(Math.abs(Math.abs((points[0][0]-source.x-60)/60)+Math.abs((points[0][1]-source.y-60)/60)-1)<1e-10);
+    assert.equal(points.at(-1)[0],800);
+  }
+});
+
+test('BPMN note links clip event endpoints, preserve global bends, and report missing targets', t => {
+  const note = {id:'note',nativeClass:'_Ent2_Note',
+    fields:{Type:'Note',Text:'Details',Position:'800 1500',Width:'300',Height:'225'},endpoints:[],relations:[]};
+  const symbols = bpmnLayout([...bpmnSymbols(),note]);
+  const link = noteLink('link','event','note',{Waypoints:'700 338 700 1600'});
+  const points = connectorPoints(link,symbols);
+  assert.deepEqual(points,[[559,338],[700,338],[700,1600],[800,1605]]);
+  link.fields.Position = '514 338 700 338 700 1600 950 1612.5';
+  const stored = connectorPoints(link,symbols);
+  assert.deepEqual(stored.slice(1,-1),[[700,338],[700,1600]]);
+  const svg = mockSvg(t);
+  svg.replaceChildren = () => {svg.children = [];};
+  svg.classList = {toggle(){}};
+  const notice = {textContent:''};
+  const view = {svg,notice,container:{dispatchEvent(){}},traceAssociation(){},clearLabels(){},fit(){}};
+  const missing = symbols.filter(s=>s.id!=='event');
+  assert.equal(connectorPoints(link,missing),null);
+  Diagram.prototype.render.call(view,{symbols:[...missing,link]});
+  assert.match(notice.textContent,/1 symbols with unsupported geometry or connections/);
+  assert.equal(svg.children[1].children.length,0);
+});
+
+test('BPMN resolves pool/lane-local positions and fixed-size markers independently of symbol order', () => {
+  const input = bpmnSymbols(), before = JSON.stringify(input);
+  const placed = new Map(bpmnLayout(input).map(s=>[s.id,s.geometry]));
+  for (const [id,expected] of [
+    ['lane',[94,195,881,2661]],['task',[174,520,690,192]],['event',[469,293,90,90]],
+    ['gateway',[459,1253,120,120]],['document',[815,2174,90,120]],['database',[1567,356,400,201]],
+  ]) {
+    const g = placed.get(id);
+    assert.deepEqual([g.x,g.y,g.width,g.height],expected,id);
+  }
+  assert.equal(JSON.stringify(input),before);
+  const missing = bpmnSymbols().filter(s=>s.id !== 'pool');
+  assert.equal(bpmnLayout(missing).find(s=>s.id === 'task').geometry,null);
+});
+
+test('BPMN uses directed boundary ports and preserves diagram-wide message bends across pools', () => {
+  const symbols = bpmnLayout(bpmnSymbols());
+  const message = bpmnLink('message','MessageFlow','xml','database',{Waypoints:'1222 1651 1222 379'});
+  assert.deepEqual(connectorPoints(message,symbols),[[760,1711],[1222,1711],[1222,439],[1567,439]]);
+  const sequence = bpmnLink('sequence','SequenceFlow','event','task');
+  const points = connectorPoints(sequence,symbols);
+  assert.equal(points[0][0],points[1][0]);
+  assert.equal(points.at(-1)[1],520);
+  const gateway = bpmnLink('branch','SequenceFlow','gateway','xml');
+  const branch = connectorPoints(gateway,symbols);
+  const g = symbols.find(s=>s.id==='gateway').geometry;
+  assert.ok(Math.abs(Math.abs((branch[0][0]-g.x-60)/60)+Math.abs((branch[0][1]-g.y-60)/60)-1)<1e-10);
+  assert.equal(branch.at(-1)[1],1542);
+  assert.equal(connectorPoints({...message,fields:{...message.fields,Waypoints:'1 2 3'}},symbols),null);
+});
+
+test('BPMN renders containers behind flows, actual shapes, semantic labels and visibility flags', t => {
+  const svg = mockSvg(t);
+  svg.replaceChildren = () => {svg.children = [];};
+  svg.classList = {toggle(){}};
+  const notice = {textContent:''};
+  const view = {svg,notice,container:{dispatchEvent(){}},traceAssociation(){},clearLabels(){},fit(){}};
+  const sequence = bpmnLink('sequence','SequenceFlow','event','task',{ViewShowName:'true',
+    'Dictionary Item Name':'Chosen registration',NamePositionData:'4 1 1668 0 -10'});
+  const message = bpmnLink('message','MessageFlow','xml','database',{Waypoints:'1222 1651 1222 379',
+    ViewShowName:'true','Dictionary Item Name':'Save registration'});
+  const association = bpmnLink('association','Association','xml','document');
+  Diagram.prototype.render.call(view,{symbols:[...bpmnSymbols(),sequence,message,association]});
+  const [backgrounds,edges] = svg.children;
+  assert.equal(backgrounds.children.length,4);
+  assert.ok(backgrounds.children.every(group=>group.children[0].attrs.class==='shape bpmn-container'));
+  const paths = edges.children.filter(n=>n.tag==='polyline' && n.attrs.class==='edge');
+  assert.deepEqual(paths.map(n=>n.attrs['stroke-dasharray']),[undefined,'10 6','2 4']);
+  assert.ok(edges.children.some(n=>n.attrs.class==='edge bpmn-arrow'));
+  assert.ok(edges.children.filter(n=>n.tag==='path'||n.tag==='circle').every(n=>n.attrs['data-connection']));
+  const find = id => svg.children.find(group=>group.dataset.target===`item-${id}`);
+  assert.equal(find('event').children[0].tag,'circle');
+  assert.equal(find('gateway').children[0].tag,'polygon');
+  assert.equal(find('document').children[0].tag,'path');
+  assert.equal(find('task').children[0].attrs.rx,24);
+  assert.equal(find('end').children.some(n=>n.tag==='text'),false);
+  const text = svg.children.at(-1).children.filter(n=>n.tag==='text').flatMap(n=>n.children.map(s=>s.textContent)).join(' ');
+  assert.equal(text,'Chosen registration Save registration');
+  const geometries = bpmnLayout(bpmnSymbols()).filter(s=>!['Pool','Lane'].some(kind=>s.nativeClass.endsWith(kind))).map(s=>s.geometry);
+  for (const caption of svg.children.at(-1).children) {
+    const width = Math.max(...caption.children.map(span=>span.textContent.length*8));
+    const x = caption.attrs.x-(caption.attrs['text-anchor']==='end' ? width : 0), y = caption.attrs.y-40;
+    const height = caption.children.length*44;
+    assert.ok(geometries.every(g=>x+width<=g.x || x>=g.x+g.width || y+height<=g.y || y>=g.y+g.height));
+  }
+  assert.equal(notice.textContent,'');
+  Diagram.prototype.render.call(view,{symbols:bpmnSymbols().filter(s=>s.id!=='pool')});
+  assert.match(notice.textContent,/symbols with unsupported geometry/);
+});
+
+function useCaseSymbols() {
+  const nodes = [
+    { id:'source', fields:{Type:'UCD::Use Case',Position:'0 0',Width:'100',Height:'60'} },
+    { id:'target', fields:{Type:'UCD::Use Case',Position:'300 200',Width:'120',Height:'80'} },
+  ];
+  const flow = { id:'flow', nativeClass:'_Ent2_UCDUsesFlow',
+    fields:{Type:'UCD Uses Flow',Name:'<<include>>',Waypoints:''},
+    endpoints:[{id:'target'},{id:'source'}],
+    relations:[
+      {role:'_Ent2_IncludesFlowEnd_To_IncludedUseCaseSymbol',item:{id:'target'}},
+      {role:'_Ent2_IncludesFlowStart_To_IncludingUseCaseSymbol',item:{id:'source'}},
+    ] };
+  return {nodes,flow};
+}
+
+test('use case connectors follow SA direction and stop on ellipse borders', () => {
+  const {nodes,flow} = useCaseSymbols();
+  for (const [position,waypoints] of [
+    ['', ''],
+    ['', '170 30 170 240'],
+    ['50 30 60 30 170 30 170 240 350 240 360 240', ''],
+  ]) {
+    flow.fields.Position = position;
+    flow.fields.Waypoints = waypoints;
+    const points = connectorPoints(flow,nodes);
+    for (const [point,node] of [[points[0],nodes[0]],[points.at(-1),nodes[1]]]) {
+      const [x,y] = node.fields.Position.split(' ').map(Number);
+      const rx = Number(node.fields.Width)/2, ry = Number(node.fields.Height)/2;
+      assert.ok(Math.abs(((point[0]-x-rx)/rx)**2 + ((point[1]-y-ry)/ry)**2 - 1) < 1e-10);
+    }
+    if (position || waypoints) assert.deepEqual(points.slice(1,-1),[[170,30],[170,240]]);
+    else {
+      assert.ok(points[0][0] > 50 && points[0][0] < 100);
+      assert.ok(points.at(-1)[0] > 300 && points.at(-1)[0] < 360);
+    }
+  }
+});
+
+test('stored boundary endpoints and non-UCD connector geometry stay intact', () => {
+  const {nodes,flow} = useCaseSymbols();
+  flow.fields.Position = '100 30 170 30 300 240';
+  assert.deepEqual(connectorPoints(flow,nodes),[[100,30],[170,30],[300,240]]);
+  flow.nativeClass = '_Ent2_OtherFlow';
+  flow.fields.Position = '50 30 360 240';
+  assert.deepEqual(connectorPoints(flow,nodes),[[50,30],[360,240]]);
+});
+
+test('use case dependencies render dashed directed arrows below nodes without an informational banner', t => {
+  const svg = mockSvg(t);
+  svg.replaceChildren = () => {svg.children = [];};
+  svg.classList = {toggle(){}};
+  const notice = {textContent:'Old diagram notice'};
+  const view = {svg,notice,container:{dispatchEvent(){}},traceAssociation(){},clearLabels(){},fit(){}};
+  const {nodes,flow} = useCaseSymbols();
+  for (const nativeClass of ['_Ent2_UCDUsesFlow','_Ent2_UCDExtendsFlow','_Ent2_UCDInteractionFlow']) {
+    flow.nativeClass = nativeClass;
+    Diagram.prototype.render.call(view,{symbols:[...nodes,flow]});
+    const layer = svg.children[0], line = layer.children.find(child=>child.tag==='polyline');
+    const arrow = layer.children.find(child=>child.tag==='path');
+    const dependency = nativeClass !== '_Ent2_UCDInteractionFlow';
+    assert.equal(line.attrs['stroke-dasharray'],dependency ? '10 6' : undefined);
+    assert.equal(Boolean(arrow),dependency);
+    if (dependency) {
+      const end = connectorPoints(flow,nodes).at(-1);
+      assert.ok(arrow.attrs.d.includes(`L ${end[0]} ${end[1]} L`));
+    }
+    assert.equal(svg.children[1].attrs.class,'symbol');
+    assert.equal(notice.textContent,'');
+  }
+  Diagram.prototype.render.call(view,{symbols:[...nodes,flow,{fields:{Type:'Unsupported'},endpoints:[]}]});
+  assert.match(notice.textContent,/1 symbols with unsupported geometry/);
+});
 
 test('diagram search finds each visible occurrence case-insensitively and without accents', () => {
   assert.deepEqual(textMatches('Rozhodnutie a ROZHODNUTIE', 'rozhod'), [[0,5],[14,19]]);
@@ -12,12 +607,45 @@ test('diagram search finds each visible occurrence case-insensitively and withou
   assert.deepEqual(textMatches('ababa', 'aba'), [[0,2]]);
 });
 
+test('CLD corners can be centered beyond native bounds, including beside docked inspectors', () => {
+  for (const [dock,divider,visibleWidth,visibleHeight] of [
+    ['right',null,800,600],
+    ['right',{left:500,top:0,width:6,height:600},500,600],
+    ['bottom',{left:0,top:400,width:800,height:6},800,400],
+  ]) {
+    for (const [x,y] of [[100,200],[1100,200],[100,900],[1100,900]]) {
+      const box=[x-visibleWidth/2,y-visibleHeight/2,800,600];
+      let rendered;
+      Diagram.prototype.update.call({
+        data:{uml:{kind:'class'}},initial:[100,200,1000,700],box,
+        container:{parentElement:{dataset:{dock}}},
+        inspectorDivider:divider && {getBoundingClientRect:()=>divider},
+        svg:{getBoundingClientRect:()=>({left:0,top:0,width:800,height:600}),
+          setAttribute:(_,value)=>{rendered=value;}},
+      });
+      assert.equal(box[0]+visibleWidth/2,x);
+      assert.equal(box[1]+visibleHeight/2,y);
+      assert.equal(rendered,box.join(' '));
+    }
+  }
+});
+
+test('sequence diagram panning still stops at its document bounds', () => {
+  const view={data:{uml:{kind:'sequence'}},initial:[100,200,1000,700],box:[-500,-500,800,600],
+    svg:{getBoundingClientRect:()=>({left:0,top:0,width:800,height:600}),setAttribute(){}}};
+  Diagram.prototype.update.call(view);
+  assert.deepEqual(view.box,[100,200,800,600]);
+  view.box=[2000,2000,800,600];
+  Diagram.prototype.update.call(view);
+  assert.deepEqual(view.box,[300,300,800,600]);
+});
+
 const item = (id, name, nativeClass) => ({ id, name, nativeClass, nativeId: id });
 const relation = (role, item) => ({ role, item });
 const data = (attributes = {}, relations = []) => ({ attributes, relations });
 
 function mockSvg(t) {
-  const svgNode = tag => ({ tag, attrs: {}, children: [], dataset: {}, addEventListener() {},
+  const svgNode = tag => ({ tag, attrs: {}, children: [], dataset: {}, style:{setProperty(name,value){this[name]=value;}}, addEventListener() {},
     append(child) { this.children.push(child); }, setAttribute(k, v) { this.attrs[k] = v; } });
   t.after(() => { delete globalThis.document; });
   globalThis.document = { createElementNS: (_, tag) => svgNode(tag),
@@ -141,6 +769,30 @@ test('class routes use another outer track when the existing side gutters are oc
   assert.ok(path.some(([x,y],i) => i>0 && path[i-1][0]===x && (x===52 || x===248)));
 });
 
+for (const fixture of [
+  {name:'note connectors across several blocked gutters',start:[527,1077,180,58],end:[2573,1011,382,190],note:true,
+    obstacles:[[439,759,336,262],[736,1037,280,247],[184,1380,504,1921],[1456,1243,400,499]]},
+  {name:'association-class connectors ending at a point outside the obstacle list',
+    start:[175,2208,180,178],end:[848,1333,0,0],
+    obstacles:[[184,1191,504,961],[1904,1280,296,79],[736,1381,224,121]]},
+]) test(`free-grid routing supports ${fixture.name}`, () => {
+  const box=([x,y,width,height])=>({x,y,width,height});
+  const a=box(fixture.start), b=box(fixture.end);
+  const boxes=[a,...fixture.obstacles.map(box),...(fixture.note?[b]:[])];
+  const path=classRoute(a,b,boxes);
+  const onBoundary=([x,y],n)=>(x===n.x||x===n.x+n.width)&&y>=n.y&&y<=n.y+n.height ||
+    (y===n.y||y===n.y+n.height)&&x>=n.x&&x<=n.x+n.width;
+  assert.ok(onBoundary(path[0],a));
+  assert.ok(onBoundary(path.at(-1),b));
+  for (let i=1;i<path.length;i++) {
+    const [x,y]=path[i-1], [X,Y]=path[i];
+    assert.ok(x===X || y===Y,'Connector must stay orthogonal');
+    for (const n of boxes)
+      assert.ok(Math.max(x,X)<=n.x || Math.min(x,X)>=n.x+n.width ||
+        Math.max(y,Y)<=n.y || Math.min(y,Y)>=n.y+n.height,'Connector must not cross a box');
+  }
+});
+
 test('repeated class associations choose distinct ports instead of sharing a corridor', () => {
   const a = {x:100,y:0,width:120,height:60};
   const b = {x:100,y:300,width:120,height:60};
@@ -231,7 +883,7 @@ test('a long operation on a plain class does not stretch its children or their s
 
 test('wrapped members preserve the complete label and target, with indented continuations inside the box', t => {
   const svg = mockSvg(t), name = 'LongIdentifier'.repeat(20), parameters = Array(30).fill('Some parameter');
-  const classes = [{id:'c',name:'C',signature:true, attributes:[{name,target:{id:'a'}},{name:'Short'}],
+  const classes = [{id:'c',name:'C',signature:true, attributes:[{name,type:'string',optional:true,target:{id:'a'}},{name:'Short'}],
     operations:[{name:'submit',parameters,target:{id:'op'}}]}];
   const symbols = [{id:'c',fields:{Position:'100 100',Width:'600',Height:'300',
     ViewPublicAttributes:'false',ViewPrivateAttributes:'false',ViewProtectedAttributes:'false',ViewPackagedAttributes:'false',
@@ -239,11 +891,13 @@ test('wrapped members preserve the complete label and target, with indented cont
   renderUml(svg,{kind:'class',classes,edges:[],notes:[]},null,{symbols});
   const group = svg.children.find(g=>g.attrs.class==='symbol uml-class');
   const box = group.children.find(c=>c.tag==='rect').attrs;
-  for (const [id,expected] of [['a',name],['op',`submit(${parameters.join(', ')})`]]) {
+  for (const [id,expected] of [['a',`${name}: string {optional}`],['op',`submit(${parameters.join(', ')})`]]) {
     const label = group.children.find(c=>c.dataset.target===id);
     const spans = label.children;
     assert.ok(spans.length > 1);
     assert.equal(spans.map(s=>s.textContent).join(''),expected);
+    assert.equal(label.dataset.copyText,expected);
+    assert.equal(label.dataset.attributeName,id==='a'?name:undefined);
     for (const [i,s] of spans.entries()) {
       assert.ok(!i || s.attrs.x > spans[0].attrs.x && s.attrs.y > spans[i-1].attrs.y);
       assert.ok(s.attrs.x + s.textContent.length*8 < box.x+box.width && s.attrs.y < box.y+box.height);
@@ -447,6 +1101,48 @@ test('multi-point SA routes connect off-axis bends orthogonally to native class 
     y1===y2 && y===y1 && x>=Math.min(x1,x2) && x<=Math.max(x1,x2));
   assert.ok(liesOnRoute([430,230]));
   assert.ok(liesOnRoute([510,430]));
+});
+
+test('numbered package associations preserve native columns and keep long captions separate', t => {
+  const svg=mockSvg(t);
+  const classes=[
+    {id:'hub',name:'Decision',namespace:'Detail',attributes:Array.from({length:28},()=>({name:'field'})),operations:[]},
+    {id:'peer',name:'Codelist',namespace:'Shared',attributes:Array.from({length:14},()=>({name:'field'})),operations:[]},
+    {id:'school',name:'School',namespace:'Shared',attributes:[],operations:[]},
+  ];
+  for (const node of classes) node.target={id:node.id};
+  const edges=Array.from({length:12},(_,i)=>({id:`e${i}`,type:'association',label:String(i+1),
+    symbolIds:['hub','peer'],ends:[{classId:'hub',multiplicity:'1'},
+      {classId:'peer',name:`RequiredLanguageOfEducation${i}`,multiplicity:'0..1'}]}));
+  const symbols=[
+    {id:'detail',target:{name:'Detail'},fields:{Type:'CD::Package',Position:'0 0',Width:'2400',Height:'3000'}},
+    {id:'shared',target:{name:'Shared'},fields:{Type:'CD::Package',Position:'2500 0',Width:'1600',Height:'1500'}},
+    ...classes.map(({id})=>({id,fields:{Type:'CD::Class',Position:id==='hub'?'1400 200':'100 500',Width:'600',Height:'300'},
+      relations:[relation('_Ent2_CDClass_To_CDPackage',{id:id==='school'?'shared':'detail'})]})),
+  ];
+  const layout=classLayout({classes,edges},undefined,symbols);
+  assert.equal(layout.framed,true);
+  assert.equal(typeof layout.project,'function');
+  const [detail,shared]=layout.groups;
+  assert.ok(shared.x>=detail.x+detail.width);
+  const hub=layout.nodes.find(n=>n.id==='hub'), peer=layout.nodes.find(n=>n.id==='peer');
+  assert.ok(hub.x>peer.x+peer.width);
+  assert.ok(peer.y<hub.y+hub.height && hub.y<peer.y+peer.height);
+  const {box:[left,top,width,height]}=renderUml(svg,{kind:'class',classes,edges,notes:[]},null,{symbols});
+  const boxes=svg.children.filter(g=>g.attrs.class==='symbol uml-class')
+    .map(g=>g.children.find(n=>n.tag==='rect').attrs);
+  const occupied=boxes.map(({x,y,width,height})=>[x,y,x+width,y+height]);
+  const captions=svg.children.filter(g=>g.attrs.class==='symbol uml-association')
+    .flatMap(g=>g.children.filter(n=>n.tag==='text'));
+  assert.equal(captions.length,36);
+  for (const caption of captions) {
+    const {x,y}=caption.attrs, right=x+caption.textContent.length*8;
+    assert.ok(occupied.every(([l,t,r,b])=>r<=x || l>=right || b<=y-13 || t>=y+2),
+      `Overlapping caption: ${caption.textContent}`);
+    assert.ok(x>=left && right<=left+width && y-13>=top && y+2<=top+height,
+      `Clipped caption: ${caption.textContent}`);
+    occupied.push([x,y-13,right,y+2]);
+  }
 });
 
 test('SA draws the opposite stored multiplicity at each class without exchanging role names', t => {
@@ -722,6 +1418,45 @@ test('inheritance points from the stored subclass to superclass, not from link s
   const result = await classDiagramData(symbols, async () => data());
   assert.equal(result.edges[0].type, 'generalization');
   assert.deepEqual(result.edges[0].symbolIds, ['sub-symbol', 'base-symbol']);
+});
+
+test('sequence connections own their line and captions, with hit targets for calls, events, probes and self calls', t => {
+  const svg = mockSvg(t);
+  renderUml(svg,{kind:'sequence',participants:[{id:'a',name:'A'},{id:'b',name:'B'}],rows:[
+    {id:'call',kind:'message',source:'a',destination:'b',label:'Call',target:{id:'call-target'}},
+    {id:'self',kind:'message',source:'b',destination:'b',label:'Self call',target:{id:'self-target'}},
+    {id:'event',kind:'message',source:'b',destination:'a',label:'Event',event:true,target:{id:'event-target'}},
+    {id:'probe',kind:'probe',participant:'a',label:'Probe',target:{id:'probe-target'}},
+    {id:'note',kind:'note',text:'Description'},
+  ]},()=>{});
+  const connections = svg.children.filter(n=>n.attrs['data-connection']);
+  assert.deepEqual(connections.map(n=>n.attrs['data-connection']),['sequence-call','sequence-self','sequence-event','sequence-probe']);
+  for (const group of connections) {
+    assert.equal(group.attrs.role,'button');
+    assert.equal(group.attrs.tabindex,'0');
+    assert.ok(group.children.some(n=>n.attrs.class==='connection-hit'));
+    assert.ok(group.children.some(n=>n.tag==='text'));
+  }
+  const self = connections.find(n=>n.attrs['data-connection']==='sequence-self');
+  assert.equal(self.children.find(n=>n.attrs.class==='connection-hit').tag,'polyline');
+  const event = connections.find(n=>n.attrs['data-connection']==='sequence-event');
+  assert.ok(event.children.some(n=>n.attrs.class==='sequence-message-line sequence-event-line'));
+  const defs = svg.children.find(n=>n.tag==='defs');
+  assert.ok(defs.children.some(n=>n.attrs.id==='uml-message-arrow-traced'));
+  assert.ok(defs.children.some(n=>n.attrs.id==='uml-event-arrow-traced'));
+});
+
+test('sequence rows retain unwrapped copy text and their guides stop before the next row', t => {
+  const svg=mockSvg(t), content='Complete step description '.repeat(20);
+  renderUml(svg,{kind:'sequence',title:'Sequence',participants:[{id:'actor',name:'Actor'}],rows:[
+    {id:'first',kind:'note',number:'3.1',depth:1,text:content},
+    {id:'second',kind:'note',number:'3.2',depth:1,text:'Next row'},
+  ]},null,{detailedSteps:true});
+  const rows=svg.children.filter(node=>node.attrs.class==='symbol uml-sequence-note');
+  assert.equal(rows[0].dataset.copyText,content);
+  const nextBaseline=rows[1].children.find(node=>node.tag==='text').attrs.y;
+  for (const guide of rows[0].children.filter(node=>node.tag==='line'))
+    assert.ok(guide.attrs.y2<nextBaseline-12);
 });
 
 test('long sequence descriptions can be expanded without dropping stored text or message order', () => {

@@ -17,12 +17,33 @@ import { diagnosticLog } from './diagnostic-log.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
+function cachedDetailForDisplay(detail) {
+  const oldAttachmentWarning = ': príloha nie je textový dokument; jej bajty sa nevykresľujú ako text.';
+  const attachmentWarning = ': the attachment is not a text document; its bytes are not rendered as text.';
+  const warnings = detail.warnings ?? [];
+  const attributes = (values, prefix = '') => Object.fromEntries(Object.entries(values).map(([name, value]) => [
+    name, typeof value === 'string' && warnings.includes(`${prefix}${name}${oldAttachmentWarning}`)
+      ? value.replace(/^Binárna príloha \((\d+) B\)$/, 'Binary attachment ($1 B)') : value,
+  ]));
+  return {
+    ...detail,
+    ...(detail.attributes && { attributes: attributes(detail.attributes) }),
+    ...(detail.diagram?.symbols && { diagram: { ...detail.diagram, symbols: detail.diagram.symbols.map(symbol => ({
+      ...symbol, ...(symbol.fields && { fields: attributes(symbol.fields, `${symbol.fields.Name}: `) }),
+    })) } }),
+    ...(detail.warnings && { warnings: warnings.map(warning => warning.endsWith(oldAttachmentWarning)
+      ? warning.slice(0, -oldAttachmentWarning.length) + attachmentWarning
+      : warning.replace(/: nepodporovaný typ ([\s\S]); zobrazené pôvodné bajty\.$/,
+        ': unsupported type $1; showing the original bytes.')) }),
+  };
+}
+
 export function currentWindowsIdentity({
   platform = process.platform, username = os.userInfo().username, domain = process.env.USERDOMAIN, computer = process.env.COMPUTERNAME,
 } = {}) {
-  if (platform !== 'win32') throw Object.assign(new Error('Predvyplnenie Windows účtu na tomto systéme nie je dostupné.'), { status: 501 });
+  if (platform !== 'win32') throw Object.assign(new Error('Prefilling the Windows account is not available on this system.'), { status: 501 });
   if (![username, domain].every(value => typeof value === 'string' && value && !/[\u0000-\u001f\u007f\\]/.test(value)))
-    throw Object.assign(new Error('Windows účet procesu sa nepodarilo presne zistiť. Zadajte ho ručne podľa whoami.'), { status: 503 });
+    throw Object.assign(new Error('The Windows process account could not be determined reliably. Enter it manually using whoami.'), { status: 503 });
   return {
     username, domain, qualifiedUsername: `${domain}\\${username}`, source: 'windows-process',
     isLocalAccount: typeof computer === 'string' && computer ? domain.toLowerCase() === computer.toLowerCase() : null,
@@ -58,13 +79,13 @@ export class Reader {
       catalogComplete: this.catalogComplete, detailsComplete: this.detailsComplete, updatedAt: this.updatedAt,
       missingTypeCount: this.status.phase === 'partial' ? this.retryCatalog?.classes.size ?? 0 : 0,
       types, offline: this.selection !== null && this.offline,
-      searchScope: this.offline ? 'Vyhľadáva sa iba v uloženej lokálnej kópii.' :
-        `${this.usingCachedIndex ? 'Zahrnuté sú aj názvy z uloženej kópie. ' : ''}Vyhľadáva sa v načítaných názvoch a otvorených detailoch.${this.catalogComplete ? '' : ` Index ešte nie je úplný. ${this.status.current}`}`,
+      searchScope: this.offline ? 'Searching only the saved local copy.' :
+        `${this.usingCachedIndex ? 'Names from the saved copy are also included. ' : ''}Searching loaded names and opened details.${this.catalogComplete ? '' : ` The index is not yet complete. ${this.status.current}`}`,
     };
   }
   async openOffline(selection, detailLoader = loadNativeDetail) {
     const cached = await this.cache.load(selection);
-    if (!cached) throw Object.assign(new Error('Pre tento model zatiaľ neexistuje lokálna kópia.'), { status: 404 });
+    if (!cached) throw Object.assign(new Error('There is no local copy of this model yet.'), { status: 404 });
     const entries = new Map(cached.entries.map(entry => [entry.id, entry]));
     const details = new Map(cached.details);
     this.cancelRetry();
@@ -87,27 +108,27 @@ export class Reader {
     const retry = missingOnly ? this.retryCatalog : null;
     if (missingOnly && (!retry || this.offline || this.status.phase !== 'partial' ||
         ['server','repository','model','modelId'].some(key => selection[key] !== this.selection?.[key])))
-      throw Object.assign(new Error('Pre tento model nie je dostupný zoznam chýbajúcich typov.'), { status: 409 });
+      throw Object.assign(new Error('The list of missing types is unavailable for this model.'), { status: 409 });
     this.cancelRetry();
     this.retryCatalog = null;
     this.controller?.abort();
     const controller = new AbortController(), generation = ++this.generation;
     this.controller = controller;
-    this.status = { phase: 'connecting', current: 'Windows pripojenie a kontext modelu…', error: null };
+    this.status = { phase: 'connecting', current: 'Windows connection and model context…', error: null };
     let cached;
     try { cached = !retry && selection.modelId ? await this.cache.load(selection) : null; }
     catch {
-      const error = new ModelReadError('MODEL_CACHE', 'Uložený index nemožno načítať. Žiadne dáta sa neprepísali.', 500);
+      const error = new ModelReadError('MODEL_CACHE', 'The saved index cannot be loaded. No data was overwritten.', 500);
       if (generation === this.generation) this.status = { phase: 'error', current: '', error: error.message };
       logger.error({ event: 'native-model-cache', code: error.code });
       throw error;
     }
-    if (generation !== this.generation) throw Object.assign(new Error('Výber modelu sa zmenil.'), { status: 409 });
+    if (generation !== this.generation) throw Object.assign(new Error('The model selection has changed.'), { status: 409 });
     const indexed = retry?.indexed ?? new Map();
     let ready = false, persisting = false, accept, decline;
     const opened = new Promise((resolve, reject) => { accept = resolve; decline = reject; });
     const current = () => {
-      if (generation !== this.generation || controller.signal.aborted) throw Object.assign(new Error('Výber modelu sa zmenil.'), { status: 409 });
+      if (generation !== this.generation || controller.signal.aborted) throw Object.assign(new Error('The model selection has changed.'), { status: 409 });
     };
     this.job = catalogLoader(selection, {
       signal: controller.signal,
@@ -115,7 +136,7 @@ export class Reader {
       onReady: metadata => {
         current();
         if (retry && (metadata.modelId !== selection.modelId || metadata.contextId !== this.nativeContext))
-          throw new ModelReadError('MODEL_CHANGED', 'Kontext modelu sa zmenil. Načítaj celý katalóg znova.');
+          throw new ModelReadError('MODEL_CHANGED', 'The model context has changed. Reload the entire catalog.');
         this.selection = { ...selection, modelId: metadata.modelId };
         this.nativeContext = metadata.contextId;
         this.detailLoader = detailLoader;
@@ -129,7 +150,7 @@ export class Reader {
         this.catalogComplete = this.detailsComplete = false;
         this.offline = false;
         this.updatedAt = new Date().toISOString();
-        this.status = { phase: 'loading', current: 'Načítavam diagramy…', error: null };
+        this.status = { phase: 'loading', current: 'Loading diagrams…', error: null };
         ready = true;
         accept();
       },
@@ -137,13 +158,13 @@ export class Reader {
         current();
         const type = progress.current.replace(/^_Ent2_/, '');
         this.status.current = progress.attempt > 1
-          ? `Odložené typy: ${type} · pokus ${progress.attempt}/${progress.maxAttempts} · ${progress.lastError}`
+          ? `Deferred types: ${type} · attempt ${progress.attempt}/${progress.maxAttempts} · ${progress.lastError}`
           : `${progress.completed + 1}/${progress.total}: ${type}`;
       },
       onBatch: batch => {
         current();
         if (retry && indexed.size + batch.length > 200000)
-          throw new ModelReadError('MODEL_SIZE', 'Model prekročil podporovaných 200000 objektov. Index nie je úplný.');
+          throw new ModelReadError('MODEL_SIZE', 'The model exceeds the supported limit of 200000 objects. The index is incomplete.');
         for (const entry of batch) {
           indexed.set(entry.id, entry);
           this.entries.set(entry.id, entry);
@@ -170,18 +191,18 @@ export class Reader {
       if (!result.complete && result.errors?.length && result.schemaClasses)
         this.retryCatalog = { indexed, schemaClasses: result.schemaClasses, classes: new Set(result.errors.map(error => error.className)) };
       this.status = result.complete ? { phase: 'ready', current: '', error: null } : {
-        phase: 'partial', current: '', error: `Nedokončené typy po opakovaných pokusoch: ${(result.errors ?? []).map(error => `${error.className.replace(/^_Ent2_/, '')} (${error.code})`).join(', ')}.`,
+        phase: 'partial', current: '', error: `Incomplete types after repeated attempts: ${(result.errors ?? []).map(error => `${error.className.replace(/^_Ent2_/, '')} (${error.code})`).join(', ')}.`,
       };
       logger.info?.({event:result.complete ? 'catalog-ready' : 'catalog-partial'});
       if (this.retryCatalog) this.scheduleRetry(catalogLoader, detailLoader, logger);
     }).catch(error => {
       const safe = error instanceof ModelReadError ? error :
-        new ModelReadError('MODEL_READ', 'Priame čítanie modelu alebo uloženie jeho kópie zlyhalo. Načítaná časť nie je označená ako úplný model.');
+        new ModelReadError('MODEL_READ', 'Direct model reading or saving its copy failed. The loaded portion is not marked as a complete model.');
       decline(safe);
       if (generation !== this.generation || controller.signal.aborted) return;
       if (retry && !persisting && (isTransientRead(safe.code) || ['MODEL_CONNECTION','MODEL_TIMEOUTS','MODEL_TIME_LIMIT'].includes(safe.code))) {
         this.retryCatalog = retry;
-        this.status = { phase: 'partial', current: '', error: `${safe.message} Automatické dočítanie sa zopakuje.` };
+        this.status = { phase: 'partial', current: '', error: `${safe.message} Automatic loading of the remaining data will be retried.` };
         logger.error({ event: 'native-model-content', code: safe.code, ...(safe.serverCode ? { serverCode: safe.serverCode } : {}) });
         this.scheduleRetry(catalogLoader, detailLoader, logger);
         return;
@@ -216,15 +237,19 @@ export class Reader {
     const detail = this.details.get(id);
     const needsUml = ['_Ent2_ClassDiagram', '_Ent2_ObjectSequenceDiagram'].includes(this.entries.get(id)?.nativeClass) &&
       detail?.diagram?.schemaVersion !== 3;
-    if (detail && !refresh && (this.offline || !needsUml)) return { ...detail, cached: true };
+    const needsTables = this.entries.get(id)?.nativeClass === '_Ent2_TableRelationshipsDiagram' &&
+      (!detail?.diagram?.tableData || detail.diagram.symbols.some(symbol => symbol.nativeClass === '_Ent2_TRDView' &&
+        !detail.diagram.tableData.tables.some(table => table.id === symbol.id)));
+    const needsStates = this.entries.get(id)?.nativeClass === '_Ent2_StateDiagram' && detail?.diagram?.schemaVersion !== 1;
+    if (detail && !refresh && (this.offline || !(needsUml || needsTables || needsStates))) return { ...cachedDetailForDisplay(detail), cached: true };
     const entry = this.entries.get(id);
     if (this.offline && (!this.selection?.modelId || !entry?.nativeClass || !entry.nativeId))
-      throw Object.assign(new Error('Tejto staršej kópii chýbajú identifikátory potrebné na dočítanie detailu. Otvor model online.'), { status: refresh ? 409 : 404 });
+      throw Object.assign(new Error('This older copy lacks the identifiers needed to load the remaining details. Open the model online.'), { status: refresh ? 409 : 404 });
     if (this.pendingDetails.has(id)) return this.pendingDetails.get(id);
     const generation = this.generation, selection = this.selection;
     const operation = (async () => {
       const result = await this.detailLoader(selection, entry, this.nativeContext);
-      if (generation !== this.generation) throw Object.assign(new Error('Výber modelu sa počas čítania zmenil.'), { status: 409 });
+      if (generation !== this.generation) throw Object.assign(new Error('The model selection changed while reading.'), { status: 409 });
       this.details.set(id, result);
       for (const relation of result.relations ?? []) if (!this.entries.has(relation.item.id)) this.entries.set(relation.item.id, relation.item);
       for (const symbol of result.diagram?.symbols ?? []) {
@@ -233,6 +258,10 @@ export class Reader {
       for (const item of result.diagram?.uml?.classes ?? []) {
         for (const member of [...item.attributes, ...item.operations])
           if (member.target && !this.entries.has(member.target.id)) this.entries.set(member.target.id, member.target);
+      }
+      for (const table of result.diagram?.tableData?.tables ?? []) {
+        for (const column of table.columns)
+          if (column.target && !this.entries.has(column.target.id)) this.entries.set(column.target.id, column.target);
       }
       this.updatedAt = new Date().toISOString();
       await this.persist();
@@ -248,10 +277,10 @@ async function body(request) {
   let text = '';
   for await (const chunk of request) {
     text += chunk;
-    if (Buffer.byteLength(text) > 16384) throw Object.assign(new Error('Požiadavka je príliš veľká.'), { status: 413 });
+    if (Buffer.byteLength(text) > 16384) throw Object.assign(new Error('The request is too large.'), { status: 413 });
   }
   try { return JSON.parse(text); }
-  catch { throw Object.assign(new Error('Neplatný JSON.'), { status: 400 }); }
+  catch { throw Object.assign(new Error('Invalid JSON.'), { status: 400 }); }
 }
 
 export async function checkRelease(currentVersion, fetchRelease = fetch) {
@@ -264,7 +293,7 @@ export async function checkRelease(currentVersion, fetchRelease = fetch) {
   const release = await response.json();
   if (release.draft || release.prerelease) return null;
   const latest = /^v?(\d+\.\d+\.\d+)$/.exec(release.tag_name)?.[1];
-  if (!latest || !/^\d+\.\d+\.\d+$/.test(currentVersion)) throw new Error('Neplatný formát verzie Readeru.');
+  if (!latest || !/^\d+\.\d+\.\d+$/.test(currentVersion)) throw new Error('Invalid Reader version format.');
   const installed = currentVersion.split('.').map(Number);
   const difference = latest.split('.').map((part, i) => Number(part) - installed[i]).find(delta => delta !== 0);
   return difference > 0 ? latest : null;
@@ -282,6 +311,18 @@ export function createServer(reader, cache, {
   const views = new Set();
   let packageInfo;
   let releaseCheck, nextReleaseCheck = 0;
+  let releaseChecking = false;
+  const releaseStatus = async (force = false) => {
+    packageInfo ??= readFile(path.join(root, 'package.json'), 'utf8')
+      .then(text => JSON.parse(text));
+    if (!releaseCheck || (!releaseChecking && (force || Date.now() >= nextReleaseCheck))) {
+      nextReleaseCheck = Date.now() + 60 * 60 * 1000;
+      releaseChecking = true;
+      releaseCheck = packageInfo.then(info => releaseProvider(info.version))
+        .finally(() => { releaseChecking = false; });
+    }
+    return { available: await releaseCheck, current: (await packageInfo).version };
+  };
   let idleTimer, ending = false;
   const finish = command => {
     ending = true;
@@ -314,27 +355,21 @@ export function createServer(reader, cache, {
     try {
       const activePort = server.address()?.port ?? port;
       const origins = [`http://127.0.0.1:${activePort}`, `http://localhost:${activePort}`];
-      if (!origins.includes(`http://${request.headers.host}`)) return json(response, 403, { error: 'Nepovolený Host.' });
+      if (!origins.includes(`http://${request.headers.host}`)) return json(response, 403, { error: 'Host not allowed.' });
       if (request.headers.origin && !origins.includes(request.headers.origin))
-        return json(response, 403, { error: 'Nepovolený pôvod požiadavky.' });
+        return json(response, 403, { error: 'Request origin not allowed.' });
       const url = new URL(request.url, `http://127.0.0.1:${activePort}`);
-      if (ending) return json(response, 503, {error:'Reader sa ukončuje.'});
+      if (ending) return json(response, 503, {error:'Reader is shutting down.'});
       if (request.method === 'GET') {
         if (url.pathname === '/api/update') {
-          packageInfo ??= readFile(path.join(root, 'package.json'), 'utf8')
-            .then(text => JSON.parse(text));
-          if (!releaseCheck || Date.now() >= nextReleaseCheck) {
-            nextReleaseCheck = Date.now() + 60 * 60 * 1000;
-            releaseCheck = packageInfo.then(info => releaseProvider(info.version));
-          }
-          return json(response, 200, { available: await releaseCheck, current: (await packageInfo).version });
+          return json(response, 200, await releaseStatus());
         }
         if (url.pathname === '/api/health') return json(response, 200, { app: 'select-architect-reader', version: 2, transport: 'direct-tcp' });
         if (url.pathname === '/api/state') {
           if (onExit && url.searchParams.has('view')) {
-            if (request.headers['sec-fetch-site'] !== 'same-origin') return json(response,403,{error:'Vyžaduje sa lokálne rozhranie.'});
+            if (request.headers['sec-fetch-site'] !== 'same-origin') return json(response,403,{error:'The local interface is required.'});
             const view = url.searchParams.get('view');
-            if (!/^[0-9a-f-]{36}$/i.test(view)) return json(response,400,{error:'Neplatný identifikátor karty.'});
+            if (!/^[0-9a-f-]{36}$/i.test(view)) return json(response,400,{error:'Invalid tab identifier.'});
             views.add(view);
             clearTimeout(idleTimer);
           }
@@ -348,12 +383,14 @@ export function createServer(reader, cache, {
           });
         }
         if (url.pathname === '/api/history') return json(response, 200, await cache.history());
+        if (url.pathname === '/api/changelog')
+          return json(response,200,{markdown:await readFile(path.join(root,'CHANGELOG.md'),'utf8')});
         if (url.pathname === '/api/search') {
           const type = url.searchParams.get('type');
           const kind = url.searchParams.get('kind') ?? '';
-          if (!type?.trim() && kind !== 'relationships') return json(response, 400, { error: 'Vyber konkrétny typ objektu.' });
+          if (!type?.trim() && kind !== 'relationships') return json(response, 400, { error: 'Select a specific object type.' });
           const offset = Number(url.searchParams.get('offset') ?? 0);
-          if (!Number.isSafeInteger(offset) || offset < 0) return json(response, 400, { error: 'Neplatné stránkovanie.' });
+          if (!Number.isSafeInteger(offset) || offset < 0) return json(response, 400, { error: 'Invalid pagination.' });
           return json(response, 200, search(reader.entries, reader.details, {
             query: url.searchParams.get('q') ?? '', kind: kind === 'relationships' ? '' : kind,
             type: kind === 'diagrams' && type === '*' ? '' : type ?? '', offset, limit: Infinity,
@@ -361,7 +398,7 @@ export function createServer(reader, cache, {
         }
         if (url.pathname.startsWith('/api/item/')) {
           const id = validateId(decodeURIComponent(url.pathname.slice('/api/item/'.length)));
-          if (!reader.entries.has(id)) return json(response, 404, { error: 'Objekt nie je v lokálnom katalógu.' });
+          if (!reader.entries.has(id)) return json(response, 404, { error: 'The object is not in the local catalog.' });
           return json(response, 200, { entry: reader.entries.get(id), detail: await reader.detail(id, url.searchParams.get('refresh') === '1') });
         }
         const assets = {
@@ -369,6 +406,8 @@ export function createServer(reader, cache, {
           '/diagram.mjs': ['diagram.mjs', 'text/javascript'], '/style.css': ['style.css', 'text/css'],
           '/uml.mjs': ['uml.mjs', 'text/javascript'], '/relationships.mjs': ['relationships.mjs', 'text/javascript'],
           '/searchable-select.mjs': ['searchable-select.mjs', 'text/javascript'],
+          '/changelog.mjs': ['changelog.mjs', 'text/javascript'],
+          '/tab-order.mjs': ['tab-order.mjs', 'text/javascript'],
         };
         const asset = assets[url.pathname];
         if (asset) {
@@ -376,13 +415,17 @@ export function createServer(reader, cache, {
           response.writeHead(200, { 'Content-Type': `${asset[1]}; charset=utf-8`, 'Cache-Control': 'no-cache' });
           return response.end(data);
         }
-        return json(response, 404, { error: 'Nenájdené.' });
+        return json(response, 404, { error: 'Not found.' });
       }
-      if (request.method !== 'POST') return json(response, 405, { error: 'Nepodporovaná metóda.' });
-      if (!request.headers['content-type']?.startsWith('application/json')) return json(response, 415, { error: 'Vyžaduje sa application/json.' });
+      if (request.method !== 'POST') return json(response, 405, { error: 'Unsupported method.' });
+      if (!request.headers['content-type']?.startsWith('application/json')) return json(response, 415, { error: 'application/json is required.' });
       const input = await body(request);
+      if (url.pathname === '/api/update') {
+        if (!origins.includes(request.headers.origin)) return json(response,403,{error:'Check for updates from the local interface.'});
+        return json(response,200,await releaseStatus(true));
+      }
       if (onExit && url.pathname === '/api/reader/leave') {
-        if (!origins.includes(request.headers.origin)) return json(response,403,{error:'Vyžaduje sa lokálne rozhranie.'});
+        if (!origins.includes(request.headers.origin)) return json(response,403,{error:'The local interface is required.'});
         if (views.delete(input?.view)) {
           const desktopClose = desktop && input.desktopClose === true;
           scheduleIdle(desktopClose, desktopClose && input.confirmedExport === true);
@@ -390,17 +433,17 @@ export function createServer(reader, cache, {
         return json(response,200,{accepted:true});
       }
       if (onExit && ['/api/reader/stop','/api/reader/restart'].includes(url.pathname)) {
-        if (!origins.includes(request.headers.origin)) return json(response,403,{error:'Reader ovládajte iba z lokálneho rozhrania.'});
-        if (markdownExport.state.active || pickingFolder) return json(response,409,{error:'Najprv dokonči alebo zastav export a zavri výber priečinka.'});
+        if (!origins.includes(request.headers.origin)) return json(response,403,{error:'Control Reader only from the local interface.'});
+        if (markdownExport.state.active || pickingFolder) return json(response,409,{error:'Finish or stop the export and close the folder picker first.'});
         ending = true;
         response.once('finish', () => finish(url.pathname.endsWith('/restart') ? 'restart' : 'stop'));
         return json(response,202,{accepted:true});
       }
       if (url.pathname === '/api/cache/remove') {
-        if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Kópiu odstráň z lokálneho rozhrania.' });
+        if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Delete the copy from the local interface.' });
         const selection = validateSelection(input);
         if (reader.selection && identity(reader.selection) === identity(selection)) {
-          if (!input.closeActive) return json(response, 409, { error: 'Kópia patrí otvorenému modelu. Najprv potvrď jeho zatvorenie.' });
+          if (!input.closeActive) return json(response, 409, { error: 'The copy belongs to an open model. Confirm closing it first.' });
           reader.cancelRetry();
           reader.controller?.abort();
           const generation = reader.generation + 1;
@@ -408,15 +451,15 @@ export function createServer(reader, cache, {
         }
         try { await cache.remove(selection); }
         catch (error) {
-          if (error.code === 'ENOENT') return json(response, 404, { error: 'Lokálna kópia už neexistuje.' });
+          if (error.code === 'ENOENT') return json(response, 404, { error: 'The local copy no longer exists.' });
           throw error;
         }
         return json(response, 200, { removed: true });
       }
       if (['/api/export/start', '/api/export/cancel', '/api/export/folder', '/api/export/open-folder'].includes(url.pathname)) {
-        if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Export ovládajte iba z lokálneho rozhrania.' });
+        if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Control exports only from the local interface.' });
         if (url.pathname.endsWith('/folder')) {
-          if (pickingFolder || markdownExport.state.active) return json(response, 409, {error:'Výber priečinka teraz nie je dostupný.'});
+          if (pickingFolder || markdownExport.state.active) return json(response, 409, {error:'The folder picker is currently unavailable.'});
           pickingFolder = true;
           try {
             const folder = await folderPicker();
@@ -427,7 +470,7 @@ export function createServer(reader, cache, {
         if (url.pathname.endsWith('/cancel')) markdownExport.cancel();
         else {
           if (input.folder && input.folder !== selectedExportFolder)
-            return json(response, 400, {error:'Vyber cieľový priečinok znova.'});
+            return json(response, 400, {error:'Select the destination folder again.'});
           if (url.pathname.endsWith('/open-folder')) {
             await folderOpener(input.folder || markdownExport.base, !input.folder);
             return json(response, 200, {opened:true});
@@ -444,7 +487,7 @@ export function createServer(reader, cache, {
       }
       if (url.pathname === '/api/windows-connection') {
         try {
-          if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Windows pripojenie spúšťajte iba z lokálneho rozhrania.' });
+          if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Start Windows connections only from the local interface.' });
           const result = await windowsConnect(input?.server);
           if (result.method !== 'windows-smb' || result.shareReadable !== true || result.networkIdentityVerified !== true ||
               typeof result.verifiedUserId !== 'string' || !result.verifiedUserId ||
@@ -458,7 +501,7 @@ export function createServer(reader, cache, {
           const safe = error instanceof WindowsShareError ? error : null;
           logger.error({ event: 'windows-authentication', code: safe?.code ?? 'WINDOWS_CONNECTION' });
           return json(response, safe?.status ?? (error?.status === 400 ? 400 : 502), {
-            error: safe?.message ?? 'Windows pripojenie sa nepodarilo overiť; prihlasovacie údaje sa nepýtali ani nelogovali.',
+            error: safe?.message ?? 'The Windows connection could not be verified; credentials were neither requested nor logged.',
             code: safe?.code ?? 'WINDOWS_CONNECTION',
             ...(safe?.windowsCode !== undefined ? { windowsCode: safe.windowsCode } : {}),
           });
@@ -469,14 +512,14 @@ export function createServer(reader, cache, {
         let ownsCheck = false;
         try {
           if (!origins.includes(request.headers.origin))
-            throw new AuthenticationError('AUTH_ORIGIN', 'Overenie účtu je dostupné iba z lokálneho rozhrania aplikácie.', 403);
-          if (checking && checkingCredentials) throw new AuthenticationError('AUTH_BUSY', 'Už prebieha jedno overenie účtu. Počkajte na výsledok.', 409);
+            throw new AuthenticationError('AUTH_ORIGIN', 'Account verification is available only from the local application interface.', 403);
+          if (checking && checkingCredentials) throw new AuthenticationError('AUTH_BUSY', 'Account verification is already in progress. Wait for the result.', 409);
           if (checking) { checkingCredentials = true; ownsCheck = true; }
           const result = await (checking ? checkLogin(input) : prepareLogin(input));
           const expectedEncryption = input?.allowPlaintext !== true;
           if (result.encrypted !== expectedEncryption || result.mechanism !== 'UserIdent' || !['default', 'user_ident_by_file'].includes(result.context) ||
               (checking ? result.credentialsVerified !== true : result.credentialsRequired !== true))
-            throw new AuthenticationError('AUTH_RESPONSE', 'Pripojenie nevrátilo potvrdenie zodpovedajúce zvolenému režimu.', 502);
+            throw new AuthenticationError('AUTH_RESPONSE', 'The connection did not return confirmation matching the selected mode.', 502);
           return json(response, 200, {
             encrypted: result.encrypted, plaintextAcknowledged: !expectedEncryption, context: result.context, mechanism: result.mechanism,
             credentialsVerified: checking, credentialsRequired: !checking, modelAccessVerified: false, modelReadingSupported: false,
@@ -494,7 +537,7 @@ export function createServer(reader, cache, {
         return json(response, 200, await directList(input?.server, { port: input?.port ?? 9700 }));
       if (url.pathname === '/api/models') {
         if (!origins.includes(request.headers.origin))
-          return json(response, 403, { error: 'Modely načítavajte iba z lokálneho rozhrania.' });
+          return json(response, 403, { error: 'Load models only from the local interface.' });
         const selection = validateSelection({ ...input, model: '_' });
         try {
           const result = await directModels(selection.server, selection.repository);
@@ -507,7 +550,7 @@ export function createServer(reader, cache, {
           });
         } catch (error) {
           const safe = error instanceof ModelReadError ? error :
-            new ModelReadError('MODEL_CONNECTION', 'Priame načítanie modelov zlyhalo. Podrobnosti pripojenia sa z dôvodu ochrany údajov nezverejňujú.');
+            new ModelReadError('MODEL_CONNECTION', 'Direct model loading failed. Connection details are not disclosed to protect sensitive data.');
           logger.error({ event: 'native-model-list', code: safe.code, ...(safe.serverCode ? { serverCode: safe.serverCode } : {}) });
           return json(response, safe.status, { error: safe.message, code: safe.code, ...(safe.serverCode ? { serverCode: safe.serverCode } : {}) });
         }
@@ -516,20 +559,20 @@ export function createServer(reader, cache, {
         const selection = validateSelection(input);
         const missingOnly = url.pathname === '/api/catalog/missing';
         if (!missingOnly && input.offline === true) {
-          if (selection.modelId && !origins.includes(request.headers.origin)) return json(response, 403, { error: 'Model otvárajte iba z lokálneho rozhrania.' });
+          if (selection.modelId && !origins.includes(request.headers.origin)) return json(response, 403, { error: 'Open models only from the local interface.' });
           await reader.openOffline(selection, nativeDetail);
           logger.info?.({event:'model-open-offline'});
         }
         else {
-          if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Model otvárajte iba z lokálneho rozhrania.' });
+          if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Open models only from the local interface.' });
           await reader.openNative(selection, nativeCatalog, nativeDetail, logger, missingOnly);
           logger.info?.({event:missingOnly ? 'catalog-retry' : 'model-open-online'});
         }
         return json(response, 200, reader.state());
       }
-      return json(response, 404, { error: 'Nenájdené.' });
+      return json(response, 404, { error: 'Not found.' });
     } catch (error) {
-      const status = error.status ?? (/^(Neplatný|Chýba)/.test(error.message) ? 400 : 500);
+      const status = error.status ?? (/^(Invalid|Missing)/.test(error.message) ? 400 : 500);
       logger.error({event:'request-failed',status,code:error.code});
       json(response, status, { error: error.message });
     }
@@ -542,7 +585,7 @@ async function main(logger) {
   const desktop = process.argv.includes('--desktop');
   const edge = desktop && [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA]
     .filter(Boolean).map(base => path.join(base, 'Microsoft', 'Edge', 'Application', 'msedge.exe')).find(file => existsSync(file));
-  if (desktop && !edge) throw new Error('Samostatné okno vyžaduje nainštalovaný Microsoft Edge.');
+  if (desktop && !edge) throw new Error('The standalone window requires Microsoft Edge to be installed.');
   const cache = new Cache(path.join(root, '.cache'));
   const reader = new Reader(cache);
   const server = createServer(reader, cache, {logger, desktop: process.argv.includes('--desktop-mode'), onExit(command) {
@@ -560,20 +603,20 @@ async function main(logger) {
         const response = await fetch('http://127.0.0.1:4317/api/health');
         const health = await response.json();
         if (health.app === 'select-architect-reader' && health.version === 2) {
-          console.log('Prehliadač už beží: http://127.0.0.1:4317');
+          console.log('Reader is already running: http://127.0.0.1:4317');
           openWindow();
           return;
         }
       } catch (probeError) { console.error(probeError.message); }
     }
-    console.error(`Server nemožno spustiť: ${error.message}`);
+    console.error(`Cannot start the server: ${error.message}`);
     logger.error({event:'server-start-failed',code:error.code});
     process.exitCode = 1;
   });
   server.listen(4317, '127.0.0.1', () => {
     logger.info({event:'reader-ready'});
-    console.log('Select Reader: http://127.0.0.1:4317 · iba priamy TCP prístup');
-    console.log('Priame čítanie modelov, vlastností, súvislostí a geometrie diagramov; Windows pripojenie bez hesla v aplikácii.');
+    console.log('Select Reader: http://127.0.0.1:4317 · direct TCP access only');
+    console.log('Direct reading of models, properties, relationships and diagram geometry; Windows connection without entering a password in the application.');
     openWindow();
   });
   process.once('SIGINT', () => server.close());
@@ -585,7 +628,7 @@ async function main(logger) {
       `--user-data-dir=${path.join(process.env.LOCALAPPDATA, 'SelectReader', 'Edge')}`] : [url];
     const child = spawn(edge || 'explorer.exe', args, { stdio: 'ignore', windowsHide: !desktop });
     child.on('error', error => {
-      console.error(`Okno sa nepodarilo otvoriť: ${error.message}`);
+      console.error(`Could not open the window: ${error.message}`);
       logger.error({event:'window-open-failed',code:error.code});
       if (desktop) {
         process.exitCode = 1;

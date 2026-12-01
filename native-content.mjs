@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { withDatastore, readModelCatalog, readObjectCatalog, datastoreNegotiation, ModelReadError } from './direct-models.mjs';
 import { requestFrame, scalar, fields, frameBody, withConnection, parseNegotiation } from './direct-broker.mjs';
 import { documentText } from './native-text.mjs';
-import { classDiagramData, classStereotype, sequenceDiagramData } from './uml-data.mjs';
+import { classDiagramData, classStereotype, sequenceDiagramData, stateDiagramData, tableDiagramData } from './uml-data.mjs';
 
 const western = new TextDecoder('windows-1250', { fatal: true });
 const displayText = value => {
@@ -72,7 +72,7 @@ export function decodeNativeAttributes(rows, decodeText = displayText) {
       if (['_Ent2_Position', '_Ent2_Width', '_Ent2_Height'].includes(current.wireName))
         throw new Error('Unsupported native diagram geometry value.');
       current.values.push(`[${value.length} B: ${value.toString('hex')}]`);
-      warnings.push(`${current.name}: nepodporovaný typ ${type}; zobrazené pôvodné bajty.`);
+      warnings.push(`${current.name}: unsupported type ${type}; showing the original bytes.`);
     }
   }
   flush();
@@ -80,7 +80,7 @@ export function decodeNativeAttributes(rows, decodeText = displayText) {
 }
 
 export async function readNativeLongValue(exchange, identity, entry, contextId, attribute) {
-  if (attribute.size > 4 * 1024 * 1024) throw new ModelReadError('ATTRIBUTE_SIZE', 'Príloha presahuje podporovanú veľkosť 4 MiB.', 413);
+  if (attribute.size > 4 * 1024 * 1024) throw new ModelReadError('ATTRIBUTE_SIZE', 'The attachment exceeds the supported size of 4 MiB.', 413);
   const chunks = [];
   let offset = 0;
   while (offset < attribute.size) {
@@ -147,11 +147,11 @@ export async function readGroups(exchange, identity, opcode, body, contextId, gr
 export async function modelContext(exchange, identity, selection, decodeText = displayText) {
   const models = await readModelCatalog(exchange, identity, { decodeValue: decodeText });
   const matches = models.filter(model => selection.modelId ? model.id === selection.modelId && model.name === selection.model : model.name === selection.model);
-  if (matches.length !== 1) throw new ModelReadError('MODEL_SELECTION', 'Vybraný model už neexistuje alebo jeho výber nie je jednoznačný.', 409);
+  if (matches.length !== 1) throw new ModelReadError('MODEL_SELECTION', 'The selected model no longer exists or its selection is ambiguous.', 409);
   const model = matches[0];
   const contexts = await readObjectCatalog(exchange, identity, { className: 'Context' });
   const matching = contexts.filter(context => context.name.toLowerCase() === model.id);
-  if (matching.length !== 1) throw new ModelReadError('MODEL_CONTEXT', 'Model nemá jednoznačný čitateľný kontext.', 409);
+  if (matching.length !== 1) throw new ModelReadError('MODEL_CONTEXT', 'The model does not have an unambiguous readable context.', 409);
   const selected = matching[0];
   const identityFields = Buffer.concat([
     scalar(2, Buffer.from(identity, 'utf8')), scalar(7, Buffer.from('Context')),
@@ -213,7 +213,7 @@ export async function loadNativeCatalog(selection, {
   }, { timeoutMs: 60000, idleTimeout: true, signal, connect, ...options });
   const { model, contextId, classes: schemaClasses, identity, target, codePage, decodeText } = prepared;
   if (retryClasses && (schemaClasses.length !== previousSchema?.length || schemaClasses.some((name, i) => name !== previousSchema[i])))
-    throw new ModelReadError('MODEL_SCHEMA_CHANGED', 'Typy modelu sa zmenili. Načítaj celý katalóg znova.');
+    throw new ModelReadError('MODEL_SCHEMA_CHANGED', 'The model types have changed. Reload the entire catalog.');
   const classes = retryClasses ? schemaClasses.filter(name => retryClasses.has(name)) : schemaClasses;
   const entries = [], ids = new Set(), errors = [];
   const maxRetries = 2, retries = new Map();
@@ -223,7 +223,7 @@ export async function loadNativeCatalog(selection, {
   while (index < queue.length) {
     signal?.throwIfAborted();
     if (performance.now() - start > Math.min(3600000, 600000 + retryTime))
-      throw new ModelReadError('MODEL_TIME_LIMIT', 'Indexovanie prekročilo celkový časový limit. Index nie je úplný.');
+      throw new ModelReadError('MODEL_TIME_LIMIT', 'Indexing exceeded the overall time limit. The index is incomplete.');
     const deferred = index >= classes.length;
     const retryStart = deferred || retryClasses ? performance.now() : null;
     try {
@@ -251,12 +251,12 @@ export async function loadNativeCatalog(selection, {
           for (const object of objects) {
             if (className === '_Ent2_Model' && object.id !== model.id) continue;
             const entry = entryFromNative(className, object);
-            if (ids.has(entry.id)) throw new ModelReadError('MODEL_DUPLICATE_OBJECT', 'Server vrátil duplicitnú identitu objektu v rovnakej triede.');
+            if (ids.has(entry.id)) throw new ModelReadError('MODEL_DUPLICATE_OBJECT', 'The server returned a duplicate object identity in the same class.');
             ids.add(entry.id);
             batch.push({ ...entry, path: `${model.name}/${entry.path}` });
           }
           entries.push(...batch);
-          if (entries.length > 200000) throw new ModelReadError('MODEL_SIZE', 'Model prekročil podporovaných 200000 objektov. Index nie je úplný.');
+          if (entries.length > 200000) throw new ModelReadError('MODEL_SIZE', 'The model exceeds the supported limit of 200000 objects. The index is incomplete.');
           onBatch(batch);
           activeClass = null;
           if (attempt > 1 || index === classes.length) break;
@@ -276,7 +276,7 @@ export async function loadNativeCatalog(selection, {
       errors.push(failure);
       onClassError(failure);
       activeClass = null;
-      if (errors.length >= 10) throw new ModelReadError('MODEL_TIMEOUTS', 'Server opakovane neodpovedal na čítanie. Index nie je úplný.');
+      if (errors.length >= 10) throw new ModelReadError('MODEL_TIMEOUTS', 'The server repeatedly failed to respond to read requests. The index is incomplete.');
     } finally {
       if (retryStart !== null) retryTime += performance.now() - retryStart;
     }
@@ -296,7 +296,7 @@ export async function withNativeDetails(selection, context, action, { exportMode
     const resolved = await modelContext(exchange, identity, selection, decodeText);
     // A snapshot pins the model ID, but has no live session context to compare.
     if (!(context === null && selection.modelId) && resolved.contextId.toString('hex') !== context)
-      throw new ModelReadError('MODEL_CONTEXT_CHANGED', 'Kontext modelu sa zmenil. Otvor model znova.', 409);
+      throw new ModelReadError('MODEL_CONTEXT_CHANGED', 'The model context has changed. Open the model again.', 409);
     const contextId = resolved.contextId;
     const objects = new Map(), valuesByObject = new Map(), relationDefinitions = new Map(), orderedCache = new Map();
     const valuesFor = async (object, semantic = false) => {
@@ -311,8 +311,8 @@ export async function withNativeDetails(selection, context, action, { exportMode
         const bytes = await readNativeLongValue(exchange, identity, object, contextId, attribute);
         const text = documentText(bytes, decodeText);
         if (text === null) {
-          values.attributes[attribute.name] = `Binárna príloha (${bytes.length} B)`;
-          values.warnings.push(`${attribute.name}: príloha nie je textový dokument; jej bajty sa nevykresľujú ako text.`);
+          values.attributes[attribute.name] = `Binary attachment (${bytes.length} B)`;
+          values.warnings.push(`${attribute.name}: the attachment is not a text document; its bytes are not rendered as text.`);
         } else values.attributes[attribute.name] = text;
       }
       valuesByObject.set(key, values);
@@ -393,7 +393,7 @@ export async function withNativeDetails(selection, context, action, { exportMode
     if (entry.nativeClass.endsWith('Diagram')) {
       const symbolEntries = new Map(detail.relations.filter(relation => relation.role === '_Ent2_Diagram_To_Symbol')
         .map(relation => [relation.item.id, relation.item]));
-      if (symbolEntries.size > 2000) throw new ModelReadError('DIAGRAM_SIZE', 'Diagram má viac ako 2000 symbolov; nebol zverejnený čiastočný výsledok.', 413);
+      if (symbolEntries.size > 2000) throw new ModelReadError('DIAGRAM_SIZE', 'The diagram has more than 2000 symbols; no partial result was published.', 413);
       const symbols = [];
       for (const symbol of symbolEntries.values()) {
         const data = await read(symbol);
@@ -430,7 +430,12 @@ export async function withNativeDetails(selection, context, action, { exportMode
         uml.boundaries = symbols.filter(symbol => symbol.nativeClass === '_Ent2_OSDArchitecturalBoundary')
           .map(symbol => Number(symbol.fields.Position?.split(/\s+/)[0])).filter(Number.isFinite);
       }
-      diagram = { symbols, ...(uml ? { uml, schemaVersion: 3 } : {}) };
+      const tableData = entry.nativeClass === '_Ent2_TableRelationshipsDiagram'
+        ? await tableDiagramData(symbols, read, orderedItems) : null;
+      const stateData = entry.nativeClass === '_Ent2_StateDiagram' ? await stateDiagramData(symbols,read) : null;
+      if (stateData) detail.warnings.push(...stateData.warnings);
+      diagram = { symbols:stateData?.symbols ?? symbols, ...(uml ? { uml, schemaVersion: 3 } : {}),
+        ...(stateData ? {schemaVersion:1} : {}), ...(tableData ? { tableData } : {}) };
     }
     return { id: entry.id, ...detail, ...(diagram ? { diagram } : {}), cached: false,
       loadedAt: new Date().toISOString(), sourceMs: Math.round(performance.now() - start) };

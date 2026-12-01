@@ -10,6 +10,47 @@ export function classStereotype(value) {
   return ({ 1: 'user', 2: 'interface' })[value] ?? '';
 }
 
+export async function tableDiagramData(symbols, read, orderedItems) {
+  const tables = [], relationships = [];
+  for (const symbol of symbols) {
+    if (!['_Ent2_TRDTable', '_Ent2_TRDView', '_Ent2_TRDRelationship'].includes(symbol.nativeClass)) continue;
+    if (!symbol.target) throw new Error('Table diagram symbol has no dictionary target.');
+    const data = await read(symbol.target);
+    if (symbol.nativeClass === '_Ent2_TRDRelationship') {
+      const master = symbol.relations.find(r => r.role === '_Ent2_StartRelationship_To_Master')?.item;
+      const detail = symbol.relations.find(r => r.role === '_Ent2_EndRelationship_To_Detail')?.item;
+      if (!master || !detail || !data.attributes.MasterMultiplicityUML || !data.attributes.DetailMultiplicityUML)
+        throw new Error('Table relationship has no verified endpoints or multiplicities.');
+      relationships.push({ id: symbol.id, master: master.id, detail: detail.id,
+        masterMultiplicity: data.attributes.MasterMultiplicityUML, detailMultiplicity: data.attributes.DetailMultiplicityUML });
+      continue;
+    }
+    const view = symbol.nativeClass === '_Ent2_TRDView';
+    const container = relationItems(data, view ? '_Ent2_View_To_Container' : '_Ent2_Table_To_Container')[0];
+    const name = [symbol.fields.ViewShortNameAlways !== 'true' && container?.nativeClass === '_Ent2_Database' && container.name,
+      symbol.target.name].filter(Boolean).join('.');
+    const columns = [];
+    if (symbol.fields.ViewShowColumns !== 'false') {
+      const role = view ? '_Ent2_View_To_ViewColumn' : '_Ent2_Table_To_Column';
+      const members = relationItems(data, role);
+      const ordered = members.length > 1 ? await orderedItems(symbol.target, role, view ? '_Ent2_ViewColumn' : '_Ent2_Column') : members;
+      if (ordered.length !== members.length || new Set(ordered.map(item => item.id)).size !== members.length ||
+          ordered.some(item => !members.some(member => member.id === item.id)))
+        throw new Error(`Stored ${view ? 'view' : 'table'} column ordering is incomplete.`);
+      for (const item of ordered) {
+        const column = await read(item);
+        const precision = column.attributes.PhysicalPrecision?.replace(/,+$/, '');
+        columns.push({ id: item.id, target: item, name: item.name, primary: !view && column.attributes.IsPrime === 'true',
+          foreign: !view && column.relations.some(r => r.role === '_Ent2_ForeignColumn_To_JoinColumn'),
+          ...(view ? {expression:column.attributes.Expression ?? ''} : {}),
+          type: `${column.attributes.PhysicalDataType ?? ''}${precision ? `(${precision})` : ''}` });
+      }
+    }
+    tables.push({ id: symbol.id, name, columns });
+  }
+  return { tables, relationships };
+}
+
 function classSymbol(symbol) {
   return symbol.nativeClass === '_Ent2_CDClass' || symbol.fields.Type === 'CD::Class';
 }
@@ -127,6 +168,25 @@ export async function classDiagramData(symbols, read, orderedItems, classCache, 
   return { kind: 'class', classes, edges, notes };
 }
 
+export async function stateDiagramData(symbols, read) {
+  const result = [], warnings = [];
+  for (const symbol of symbols) {
+    if (symbol.nativeClass !== '_Ent2_SDTransition' || !symbol.target || symbol.fields.ViewShowEAB === 'false') {
+      result.push(symbol);
+      continue;
+    }
+    const transition = await read(symbol.target), texts = [];
+    warnings.push(...(transition.warnings ?? []).map(warning=>`${symbol.target.name}: ${warning}`));
+    for (const {item} of transition.relations.filter(relation=>relation.role === '_Ent2_Transition_To_EventActionBlock')) {
+      const block = await read(item);
+      if (block.attributes.Text?.trim()) texts.push(block.attributes.Text.trim());
+      warnings.push(...(block.warnings ?? []).map(warning=>`${symbol.target.name}: ${warning}`));
+    }
+    result.push({...symbol,eventActionText:texts.join('\n')});
+  }
+  return {symbols:result,warnings};
+}
+
 export async function sequenceDiagramData(symbols, orderedChildren, {allowUnplaced=false}={}) {
   const byId = new Map(symbols.map(symbol => [symbol.id, symbol]));
   const participants = symbols.filter(symbol => /^(?:OSD Instance|OSD Actor|OSD System Boundary)$/.test(symbol.fields.Type))
@@ -200,7 +260,7 @@ export async function sequenceDiagramData(symbols, orderedChildren, {allowUnplac
   };
   roots.forEach((root, index) => visit(root.id, 0, String(index + 1)));
   if (!allowUnplaced && (visited.size !== steps.length || usedMessages.size !== messages.size))
-    throw Object.assign(new Error(`Podľa uložených väzieb sa podarilo zoradiť ${visited.size}/${steps.length} krokov a ${usedMessages.size}/${messages.size} správ SQD.`), {code:'SQD_INCOMPLETE_ORDER'});
+    throw Object.assign(new Error(`The stored relationships allowed ordering ${visited.size}/${steps.length} steps and ${usedMessages.size}/${messages.size} SQD messages.`), {code:'SQD_INCOMPLETE_ORDER'});
   const unplaced=[];
   if(allowUnplaced) for(const step of steps.filter(s=>!visited.has(s.id))) {
     unplaced.push({kind:'note',id:step.id,text:step.fields.Text ?? '',stepId:step.id});

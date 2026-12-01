@@ -30,6 +30,27 @@ async function setup(t, options = {}) {
   return { reader, cache, server, base, post };
 }
 
+test('legacy state diagrams refresh action captions online and remain usable offline', async t => {
+  const {reader} = await setup(t);
+  const entry = {...diagram,nativeClass:'_Ent2_StateDiagram',type:'State Diagram'};
+  const legacy = {id:entry.id,attributes:{},relations:[],warnings:[],diagram:{symbols:[]}};
+  reader.selection = selection;
+  reader.entries.set(entry.id,entry);
+  reader.details.set(entry.id,legacy);
+  let calls = 0;
+  reader.detailLoader = async ()=>{
+    calls++;
+    return {...legacy,diagram:{schemaVersion:1,symbols:[{id:'transition',eventActionText:'Send application'}]}};
+  };
+  reader.offline = true;
+  assert.equal((await reader.detail(entry.id)).diagram.schemaVersion,undefined);
+  assert.equal(calls,0);
+  reader.offline = false;
+  assert.equal((await reader.detail(entry.id)).diagram.symbols[0].eventActionText,'Send application');
+  assert.equal((await reader.detail(entry.id)).diagram.schemaVersion,1);
+  assert.equal(calls,1);
+});
+
 test('diagnostics rotate across restarts, keep only two bounded logs and omit private fields', async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'select-reader-log-test-'));
   t.after(() => rm(directory, {recursive:true, force:true}));
@@ -81,6 +102,28 @@ test('update checks are shared across views and retry after an hour, including a
   now += 3_600_000;
   assert.equal((await (await check()).json()).available, '2.0.0');
   assert.equal(calls, 3);
+});
+
+test('manual update checks bypass cached results and failures, requiring a local Origin', async t => {
+  let calls = 0;
+  const {base,post} = await setup(t, {releaseProvider: async () => {
+    calls++;
+    if (calls === 3) throw new Error('offline');
+    return calls === 1 ? null : '2.0.0';
+  }});
+  const headers = {Origin:base};
+  assert.equal((await (await fetch(`${base}/api/update`)).json()).available,null);
+  assert.equal((await post('/api/update',{})).status,403);
+  assert.equal(calls,1);
+  assert.equal((await (await post('/api/update',{},headers)).json()).available,'2.0.0');
+  assert.equal(calls,2);
+  assert.equal((await (await fetch(`${base}/api/update`)).json()).available,'2.0.0');
+  assert.equal(calls,2);
+  assert.equal((await post('/api/update',{},headers)).status,500);
+  assert.equal((await fetch(`${base}/api/update`)).status,500);
+  assert.equal(calls,3);
+  assert.equal((await (await post('/api/update',{},headers)).json()).available,'2.0.0');
+  assert.equal(calls,4);
 });
 
 test('missing-only retries preserve fresh entries and narrow the next retry after partial success', async t => {
@@ -215,6 +258,19 @@ test('startup is native-only, opens no model and exposes its actual capability',
   assert.equal(state.modelReadingSupported, true);
   assert.equal(state.modelListingSupported, true);
   assert.equal(calls, 0);
+});
+
+test('invalid model selections return English validation errors with client-error status', async t => {
+  const { reader, base, post } = await setup(t);
+  for (const [input, message] of [
+    [null, 'Missing model selection.'],
+    [{ ...selection, model: '' }, 'Invalid parameter model.'],
+  ]) {
+    const response = await post('/api/open', input, { Origin: base });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error, message);
+    assert.equal(reader.selection, null);
+  }
 });
 
 test('Reader controls require local Origin and protect an active export',async t=>{
@@ -568,7 +624,7 @@ test('online refresh keeps the prior native copy until a complete replacement is
   assert.equal((await post('/api/open', nativeSelection, { Origin: base })).status, 200);
   assert.equal(reader.entries.size, 2);
   assert.equal(reader.state().catalogComplete, false);
-  assert.match(reader.state().searchScope, /uloženej kópie/);
+  assert.match(reader.state().searchScope, /saved copy/);
   finish();
   await reader.job;
   assert.equal(reader.entries.size, 1);
@@ -594,6 +650,37 @@ test('keeps existing offline copies, search and stored diagrams usable without a
   response = await fetch(`${base}/api/item/${diagram.id}?refresh=1`);
   assert.equal(response.status, 409);
   assert.deepEqual(await cache.load(selection), snapshot);
+});
+
+test('legacy cached application warnings and attachment labels display in English without rewriting model data', async t => {
+  const { base, post, cache, reader } = await setup(t);
+  const detail = {
+    ...snapshot.details[0][1],
+    attributes: { Description:'Popis žiadosti', Attachment:'Binárna príloha (3 B)', Popis:'Binárna príloha (42 B)' },
+    warnings: [
+      'Attachment: príloha nie je textový dokument; jej bajty sa nevykresľujú ako text.',
+      'Popis: nepodporovaný typ x; zobrazené pôvodné bajty.',
+      'Symbol: Text: príloha nie je textový dokument; jej bajty sa nevykresľujú ako text.',
+      'Používateľská poznámka: príloha sa zachová.',
+    ],
+    diagram: { symbols:[{ id:'symbol', fields:{ Name:'Symbol', Text:'Binárna príloha (5 B)' } }] },
+  };
+  const copy = { ...snapshot, details:[[diagram.id, detail]] };
+  await cache.save(copy);
+  assert.equal((await post('/api/open', { ...selection, offline:true })).status, 200);
+  const displayed = (await (await fetch(`${base}/api/item/${diagram.id}`)).json()).detail;
+  assert.deepEqual(displayed.attributes, {
+    Description:'Popis žiadosti', Attachment:'Binary attachment (3 B)', Popis:'Binárna príloha (42 B)',
+  });
+  assert.deepEqual(displayed.warnings, [
+    'Attachment: the attachment is not a text document; its bytes are not rendered as text.',
+    'Popis: unsupported type x; showing the original bytes.',
+    'Symbol: Text: the attachment is not a text document; its bytes are not rendered as text.',
+    'Používateľská poznámka: príloha sa zachová.',
+  ]);
+  assert.equal(displayed.diagram.symbols[0].fields.Text, 'Binary attachment (5 B)');
+  assert.deepEqual(reader.details.get(diagram.id), detail);
+  assert.deepEqual(await cache.load(selection), copy);
 });
 
 test('opening a native local copy reads only missing details online and persists them for later offline use', async t => {
@@ -632,7 +719,7 @@ test('failed offline selection preserves the previously opened copy', async t =>
   const { reader, cache } = await setup(t);
   await cache.save(snapshot);
   await reader.openOffline(selection);
-  await assert.rejects(reader.openOffline({ ...selection, model: 'MissingCache' }), /neexistuje/);
+  await assert.rejects(reader.openOffline({ ...selection, model: 'MissingCache' }), /no local copy/);
   assert.deepEqual(reader.selection, selection);
   assert.equal(reader.entries.size, 2);
 });
@@ -670,8 +757,19 @@ test('browser code references existing controls and has no removed online/fallba
   for (const match of script.matchAll(/\$\('([^']+)'\)/g))
     assert.ok(ids.has(match[1]), `Missing control: ${match[1]}`);
   assert.doesNotMatch(html, /Select COM|compatibility-note|direct-discover|reload-detail/);
+  assert.match(html, /<details\b[^>]*aria-labelledby="diagnostics-heading"[^>]*\bhidden\s*>/);
   assert.doesNotMatch(script, /Select automation|\/api\/fulltext|\/api\/stop/);
   assert.match(script, /\/api\/models/);
+});
+
+test('changelog is served from the bundled file without opening a model', async t => {
+  const {base,reader}=await setup(t);
+  const response=await fetch(`${base}/api/changelog`);
+  assert.equal(response.status,200);
+  assert.match(response.headers.get('content-type'),/application\/json/);
+  const {markdown}=await response.json();
+  assert.equal(markdown,await readFile(new URL('../CHANGELOG.md',import.meta.url),'utf8'));
+  assert.equal(reader.selection,null);
 });
 
 test('browser entry point dependencies are served as JavaScript', async t => {

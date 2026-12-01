@@ -5,6 +5,174 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Cache, identity, normalize, search, validateId, validateSelection } from '../reader.mjs';
 import { Diagram, geometry, numbers } from '../web/diagram.mjs';
+import { runInNewContext } from 'node:vm';
+
+test('diagram warnings stay in each inspector when element details change and clear on the next diagram', async () => {
+  const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
+  const createElement = tag => ({
+    tag, children: [], hidden: false, textContent: '',
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+  });
+  const stages = [{}, {}], inspectors = new Map(stages.map(stage => [stage, {
+    warnings: createElement('div'), panel: createElement('div'),
+  }]));
+  const state = {offline:false}, inspected = [];
+  const restore = runInNewContext(
+    source.slice(source.indexOf('function renderDetailWarnings('), source.indexOf('async function loadLinks(')) +
+    '\nrestoreDiagramInspector;',
+    {document:{createElement}, state, inspectors, diagramLinks(){},
+      inspectDiagramElement: (...args) => inspected.push(args)},
+  );
+  const result = warnings => ({
+    entry:{id:'diagram',type:'Class Diagram'},
+    detail:{diagram:{uml:{}},warnings},
+  });
+  restore({}, result(['First warning', 'Second warning']), stages[0]);
+  restore({}, result(['Other diagram warning']), stages[1]);
+  const first = inspectors.get(stages[0]), second = inspectors.get(stages[1]);
+  assert.equal(first.warnings.children[0].children[0].textContent, 'Warnings and limitations (2)');
+  assert.equal(second.warnings.children[0].children[1].textContent, 'Other diagram warning');
+  assert.equal(inspected.length, 2);
+  first.panel.replaceChildren(createElement('section'));
+  assert.equal(first.warnings.children[0].children[2].textContent, 'Second warning');
+  restore({}, result([]), stages[0]);
+  assert.equal(first.warnings.hidden, true);
+  assert.equal(first.warnings.children.length, 0);
+  assert.equal(second.warnings.hidden, false);
+
+  state.offline = true;
+  const offline = result(['File: the attachment is not a text document; its bytes are not rendered as text.']);
+  offline.detail.diagram = {};
+  offline.detail.textOnly = true;
+  restore({}, offline, stages[0]);
+  assert.equal(first.warnings.children[0].children[0].textContent, 'Warnings and limitations (2)');
+  assert.match(first.warnings.children[0].children[1].textContent, /only contains text properties/);
+  assert.match(first.warnings.children[0].children[2].textContent, /does not yet include UML semantics/);
+});
+
+const diagramTypes = [{uml:{kind:'class'}},{uml:{kind:'sequence'}},
+  {symbols:[{nativeClass:'_Ent2_BPMNTask'}]},{symbols:[{nativeClass:'_Ent2_UCDUseCase'}]},
+  {symbols:[{nativeClass:'_Ent2_SDState'}]},{symbols:[{nativeClass:'_Ent2_Form'},{nativeClass:'_Ent2_UserControl'}]},{symbols:[]}];
+
+function interactiveDiagram(t, onOpen) {
+  const handlers = new Map(), containerHandlers = new Map(), selection = {isCollapsed:true,removeAllRanges(){}};
+  const rect = {left:0,top:0,width:400,height:200};
+  const svg = {setAttribute(){},addEventListener:(name,handler)=>handlers.set(name,handler),
+    getBoundingClientRect:()=>rect,clientHeight:200,contains:()=>true};
+  globalThis.document = {createElementNS:()=>svg,getSelection:()=>selection};
+  globalThis.ResizeObserver = class {observe(){}};
+  t.after(()=>{delete globalThis.document;delete globalThis.ResizeObserver;});
+  const view = new Diagram({closest:()=>null,replaceChildren(){},addEventListener:(name,handler)=>containerHandlers.set(name,handler),
+    getClientRects:()=>[rect]},null,onOpen);
+  view.initial = [0,0,2000,2000];
+  view.update = ()=>{};
+  return {view,handlers,containerHandlers,selection};
+}
+
+test('connection lines and captions highlight together, switch cleanly, and clear on background or Escape', t => {
+  const {view,handlers,containerHandlers,selection} = interactiveDiagram(t);
+  const element = (id,text=false)=>{
+    const classes = new Set();
+    const node = {classList:{add:name=>classes.add(name),remove:name=>classes.delete(name),contains:name=>classes.has(name)},
+      getAttribute:name=>name==='data-connection' ? id : null,
+      closest:selector=>selector==='.uml-association,[data-connection]' || selector==='text' && text ? node : null};
+    return node;
+  };
+  const line = element('first'), arrow = element('first'), caption = element('first',true), hit = element('first');
+  const second = element('second'), secondCaption = element('second',true), otherPane = element('first');
+  const elements = [line,arrow,caption,hit,second,secondCaption];
+  view.svg.querySelectorAll = ()=>elements;
+  handlers.get('click')({button:0,target:hit,detail:1});
+  assert.ok([line,arrow,caption,hit].every(n=>n.classList.contains('traced')));
+  assert.equal(second.classList.contains('traced'),false);
+  assert.equal(otherPane.classList.contains('traced'),false);
+  handlers.get('click')({button:0,target:secondCaption,detail:1});
+  assert.ok([second,secondCaption].every(n=>n.classList.contains('traced')));
+  assert.ok([line,arrow,caption,hit].every(n=>!n.classList.contains('traced')));
+  selection.isCollapsed = false;
+  handlers.get('click')({button:0,target:caption,detail:1});
+  assert.equal(second.classList.contains('traced'),true);
+  selection.isCollapsed = true;
+  let prevented = false;
+  handlers.get('keydown')({key:'Enter',target:line,preventDefault:()=>{prevented=true;}});
+  assert.equal(prevented,true);
+  assert.equal(caption.classList.contains('traced'),true);
+  handlers.get('click')({button:0,target:{closest:()=>null}});
+  assert.ok(elements.every(n=>!n.classList.contains('traced')));
+  handlers.get('keydown')({key:' ',target:line,preventDefault(){}});
+  containerHandlers.get('keydown')({key:'Escape'});
+  assert.ok(elements.every(n=>!n.classList.contains('traced')));
+  const classAssociation = element(null);
+  view.traceAssociation(classAssociation);
+  assert.equal(classAssociation.classList.contains('traced'),true);
+  view.traceAssociation(line);
+  assert.equal(classAssociation.classList.contains('traced'),false);
+});
+
+test('diagram wheels pan over elements in every type and only Ctrl zooms', t => {
+  const {view,handlers} = interactiveDiagram(t);
+  const wheel = handlers.get('wheel');
+  for (const data of diagramTypes) {
+    view.data = data;
+    for (const [changes,dx,dy] of [
+      [{},0,40],
+      [{deltaX:7,deltaY:11},14,22],
+      [{shiftKey:true},40,0],
+      [{shiftKey:true,deltaX:5,deltaY:10},10,20],
+      [{deltaMode:1,deltaY:2},0,64],
+      [{deltaMode:2,deltaY:1},0,400],
+    ]) {
+      view.box = [100,200,800,400];
+      let prevented = false;
+      wheel({deltaX:0,deltaY:20,deltaMode:0,ctrlKey:false,
+        target:{closest:()=>true},preventDefault:()=>{prevented=true;},...changes});
+      assert.deepEqual(view.box,[100+dx,200+dy,800,400]);
+      assert.equal(prevented,true);
+    }
+    for (const deltaY of [100,-100]) {
+      view.box = [100,200,800,400];
+      wheel({deltaX:0,deltaY,deltaMode:0,ctrlKey:true,clientX:200,clientY:100,preventDefault(){}});
+      const factor = 1.08**Math.sign(deltaY);
+      assert.deepEqual(view.box,[100+800*(1-factor)*.5,200+400*(1-factor)*.5,800*factor,400*factor]);
+    }
+  }
+});
+
+test('diagram text double-clicks select without opening details in every type', t => {
+  const opened = [], timers = new Map();
+  let nextTimer = 0;
+  t.mock.method(globalThis,'setTimeout',(callback)=>{timers.set(++nextTimer,callback);return nextTimer;});
+  t.mock.method(globalThis,'clearTimeout',id=>timers.delete(id));
+  const {view,handlers,selection} = interactiveDiagram(t,(...args)=>opened.push(args));
+  const target = {dataset:{target:'element'},closest:selector=>selector==='text' || selector==='[data-target]' ? target : null};
+  const press = {isPrimary:true,button:0,target};
+  const click = {button:0,target,detail:1};
+  for (const data of diagramTypes) {
+    view.data = data;
+    view.box = [0,0,800,400];
+    opened.length = 0;
+    handlers.get('pointerdown')(press);
+    handlers.get('click')(click);
+    assert.equal(timers.size,1);
+    assert.deepEqual(opened,[]);
+    handlers.get('pointerdown')(press);
+    handlers.get('click')({...click,detail:2});
+    assert.equal(timers.size,0);
+    assert.deepEqual(opened,[]);
+    handlers.get('pointerdown')(press);
+    handlers.get('click')(click);
+    timers.get(nextTimer)();
+    timers.clear();
+    assert.deepEqual(opened,[['element',undefined]]);
+    selection.isCollapsed = false;
+    handlers.get('click')(click);
+    assert.equal(timers.size,0);
+    selection.isCollapsed = true;
+    handlers.get('click')({...click,detail:0});
+    assert.equal(opened.length,2);
+  }
+});
 
 test('background drag pans by default, Shift selects rows, and text keeps native selection', t => {
   const handlers = new Map(), rect = {left:0,top:0,right:100,bottom:100,width:100,height:100};
@@ -18,44 +186,71 @@ test('background drag pans by default, Shift selects rows, and text keeps native
   t.after(()=>{delete globalThis.document; delete globalThis.ResizeObserver;});
   const frames = [];
   const view = new Diagram({closest:()=>null,replaceChildren(){},addEventListener(){},focus(){},append:f=>frames.push(f)});
-  view.box=[40,40,100,100];
   view.update=()=>{};
   const press = {pointerId:1,isPrimary:true,button:0,clientX:10,clientY:10,target:svg,preventDefault(){}};
   const move = {...press,clientX:30,clientY:20};
-  handlers.get('pointerdown')(press);
-  handlers.get('pointermove')({...move,shiftKey:true});
-  handlers.get('pointerup')(move);
-  assert.deepEqual(view.box,[20,30,100,100]);
-  handlers.get('pointerdown')({...press,shiftKey:true});
-  handlers.get('pointermove')(move);
-  handlers.get('pointerup')(move);
-  assert.deepEqual(frames,[frame]);
-  assert.deepEqual(view.box,[20,30,100,100]);
-  handlers.get('pointerdown')({...press,target:{closest:()=>true},preventDefault:assert.fail});
-  handlers.get('pointermove')(move);
-  assert.deepEqual(view.box,[20,30,100,100]);
+  for (const data of diagramTypes) {
+    view.data = data;
+    view.box=[40,40,100,100];
+    frames.length = 0;
+    handlers.get('pointerdown')(press);
+    handlers.get('pointermove')({...move,shiftKey:true});
+    handlers.get('pointerup')(move);
+    assert.deepEqual(view.box,[20,30,100,100]);
+    handlers.get('pointerdown')({...press,shiftKey:true});
+    handlers.get('pointermove')(move);
+    handlers.get('pointerup')(move);
+    assert.deepEqual(frames,[frame]);
+    assert.deepEqual(view.box,[20,30,100,100]);
+    handlers.get('pointerdown')({...press,target:{closest:()=>true},preventDefault:assert.fail});
+    handlers.get('pointermove')(move);
+    assert.deepEqual(view.box,[20,30,100,100]);
+  }
 });
 
-test('SQD and CLD scrolling stops at document edges, accounting for the visible SVG area', () => {
+test('diagram arrows pan in screen pixels and Shift accelerates without stealing modified shortcuts', t => {
+  const handlers=new Map();
+  const svg={setAttribute(){},addEventListener(){},getBoundingClientRect:()=>({width:400,height:200})};
+  globalThis.document={createElementNS:()=>svg};
+  globalThis.ResizeObserver=class {observe(){}};
+  t.after(()=>{delete globalThis.document;delete globalThis.ResizeObserver;});
+  const view=new Diagram({closest:()=>null,replaceChildren(){},
+    addEventListener:(name,handler)=>handlers.set(name,handler)});
+  view.box=[100,200,800,400];
+  view.update=()=>{};
+  let prevented=0;
+  const keydown=handlers.get('keydown');
+  keydown({key:'ArrowRight',preventDefault:()=>{prevented++;}});
+  keydown({key:'ArrowDown',preventDefault:()=>{prevented++;}});
+  assert.deepEqual(view.box,[164,264,800,400]);
+  keydown({key:'ArrowLeft',shiftKey:true,preventDefault:()=>{prevented++;}});
+  assert.deepEqual(view.box,[-28,264,800,400]);
+  for (const modifier of ['ctrlKey','metaKey','altKey'])
+    keydown({key:'ArrowDown',[modifier]:true,preventDefault:assert.fail});
+  assert.deepEqual(view.box,[-28,264,800,400]);
+  assert.equal(prevented,3);
+});
+
+test('diagram scrolling respects visible document bounds with extra panning room for CLD', () => {
   for (const kind of ['sequence', 'class']) {
     const diagram = { data: { uml: { kind } }, initial: [0, 0, 960, 2000],
       svg: { getBoundingClientRect: () => ({ width: 800, height: 500 }), setAttribute() {} } };
-    for (const [box, expected] of [
-      [[-200, -900, 400, 200], [0, 0]],
-      [[2000, 3000, 400, 200], [560, 1750]],
-      [[50, 80, 400, 200], [50, 80]],
-      [[200, 300, 2400, 2000], [0, 0]],
+    for (const [box, expected, classExpected] of [
+      [[-200, -900, 400, 200], [0, 0], [-200, -125]],
+      [[2000, 3000, 400, 200], [560, 1750], [760, 1875]],
+      [[50, 80, 400, 200], [50, 80], [50, 80]],
+      [[200, 300, 2400, 2000], [0, 0], [0, 300]],
     ]) {
       diagram.box = box;
       Diagram.prototype.update.call(diagram);
-      assert.deepEqual(diagram.box.slice(0, 2), expected);
+      assert.deepEqual(diagram.box.slice(0, 2), kind === 'class' ? classExpected : expected);
     }
     diagram.svg.getBoundingClientRect = () => ({left:300,width:800,height:500});
-    for (const [dividerWidth, dividerLeft, expectedX] of [[6,900,660],[6,740,740],[0,0,560]]) {
+    for (const [dividerWidth, dividerLeft, expectedX, classExpectedX] of [[6,900,660,810],[6,740,740,850],[0,0,560,760]]) {
       diagram.inspectorDivider = {getBoundingClientRect:()=>({width:dividerWidth,left:dividerLeft})};
       diagram.box = [2000,3000,400,200];
       Diagram.prototype.update.call(diagram);
-      assert.deepEqual(diagram.box,[expectedX,1750,400,200]);
+      assert.deepEqual(diagram.box,kind === 'class' ? [classExpectedX,1875,400,200] : [expectedX,1750,400,200]);
     }
   }
 });
@@ -70,7 +265,7 @@ test('search ignores case/accents and matches all words across names, paths and 
   assert.equal(normalize('PRIHLÁSENIE'), 'prihlasenie');
   assert.deepEqual(search(entries, details, { query: 'PRIHLASENIE pouzivatela' }).items, [first]);
   assert.deepEqual(search(entries, details, { query: 'potvrdeneho formulara' }).items, [second]);
-  assert.equal(search(entries, details, { query: 'portal', kind: 'diagrams' }).total, 1);
+  assert.equal(search(entries, details, { query: 'portal' }).total, 2);
   assert.equal(search(entries, details, { kind: 'dictionary', type: 'Class' }).total, 1);
   assert.equal(search(entries, details, { query: 'neexistuje' }).total, 0);
   assert.equal(search(entries, details, { offset: 1, limit: 1 }).items.length, 1);
@@ -81,6 +276,16 @@ test('a compact query finds adjacent words in a diagram name without joining sep
   const other = { ...diagram, id: 'e', name: 'Export', path: 'Rozhodnutí' };
   const entries = new Map([[diagram.id, diagram], [other.id, other]]);
   assert.deepEqual(search(entries, new Map(), { kind: 'diagrams', query: 'exportrozhodnuti' }).items, [diagram]);
+});
+
+test('diagram filtering matches names, not the shared model path or loaded properties', () => {
+  const matching={id:'matching',name:'Číselníky Prihlášky',type:'Class Diagram',path:'Prihlášky/Class Diagram/Číselníky Prihlášky'};
+  const unrelated={id:'unrelated',name:'Rozhodnutie',type:'Class Diagram',path:'Prihlášky/Class Diagram/Rozhodnutie'};
+  const entries=new Map([matching,unrelated].map(entry=>[entry.id,entry]));
+  const details=new Map([[unrelated.id,{attributes:{Description:'Prihlášky'}}]]);
+  assert.deepEqual(search(entries,details,{kind:'diagrams',query:'PRIHLASKY'}).items,[matching]);
+  assert.deepEqual(search(entries,details,{kind:'diagrams',query:'ciselnikyprihlasky'}).items,[matching]);
+  assert.equal(search(entries,details,{query:'prihlasky'}).total,2);
 });
 
 test('selection identity isolates server, repository and model and prevents invalid inputs', () => {
@@ -105,7 +310,7 @@ test('cache persists complete and partial copies atomically and reports corrupti
     assert.equal((await cache.history())[0].complete, true);
     assert.equal(JSON.parse(await readFile(cache.filename(selection), 'utf8')).version, 1);
     await writeFile(cache.filename(selection), '{bad', 'utf8');
-    await assert.rejects(cache.load(selection), /nemožno načítať/);
+    await assert.rejects(cache.load(selection), /Cannot load the local copy/);
     await assert.rejects(cache.history());
   } finally { await rm(directory, { recursive: true }); }
 });

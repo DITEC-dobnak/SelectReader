@@ -40,8 +40,8 @@ function interactive(node, target, onOpen, diagramLink) {
   if (diagramLink) {
     node.dataset.diagramLink = diagramLink;
     const title = element('title');
-    title.textContent = diagramLink === 'message' ? 'Zobraziť celé znenie a detail správy' :
-      diagramLink === 'sequence' ? 'Zobraziť detail odkazu na SQD' : diagramLink === 'callers' ? 'Zobraziť prepojenia SQD' : 'Zobraziť detail triedy';
+    title.textContent = diagramLink === 'message' ? 'Show full message text and details' :
+      diagramLink === 'sequence' ? 'Show SQD reference details' : diagramLink === 'callers' ? 'Show SQD links' : 'Show class details';
     node.append(title);
   }
   node.setAttribute('role', 'button');
@@ -221,7 +221,7 @@ export function classLayout(data, measure = value => String(value).length * 9, s
       s.id,s.relations?.find(r=>r.role==='_Ent2_CDClass_To_CDPackage')?.item.id]));
     const frames = new Map(symbols.filter(s=>s.fields?.Type==='CD::Package' && positions.has(s.id) &&
       Number(s.fields.Width)>0 && Number(s.fields.Height)>0).map(s=>[s.id,s]));
-    const framed = !forceNative && !numberedFan && classes.some(c=>parents.get(c.id)) &&
+    const framed = !forceNative && classes.some(c=>parents.get(c.id)) &&
       classes.every(c=>!parents.get(c.id) || frames.has(parents.get(c.id)));
     if (framed) for (const c of classes) {
       const origin = positions.get(parents.get(c.id));
@@ -262,7 +262,7 @@ export function classLayout(data, measure = value => String(value).length * 9, s
     }
     if (framed || ((!numberedFan || forceNative) &&
         (forceNative || Math.max(0,...degree.values()) < 8 || hasMostlySavedRoutes) && namespaces.length === 1)) {
-      const outgoing = new Map(), incoming = new Map();
+      const outgoing = new Map(), incoming = new Map(), captionGaps = new Map();
       for (const edge of data.edges ?? []) {
         const [source,target] = edgeNodes(edge,classes);
         if (!source || !target || source===target) continue;
@@ -270,6 +270,14 @@ export function classLayout(data, measure = value => String(value).length * 9, s
         if (!incoming.has(target)) incoming.set(target,[]);
         outgoing.get(source).push({edge,target});
         incoming.get(target).push({edge,source});
+        if (framed && edge.ends) {
+          const gap = Math.max(...edge.ends.map(end=>measure(endCaption(end),'13px Arial')))+40;
+          for (const [a,b] of [[source,target],[target,source]]) {
+            if (!captionGaps.has(a.id)) captionGaps.set(a.id,new Map());
+            const gaps = captionGaps.get(a.id);
+            gaps.set(b.id,Math.max(gaps.get(b.id) ?? 0,gap));
+          }
+        }
       }
       for (const item of classes) {
         const ports = Math.max(outgoing.get(item)?.length ?? 0,incoming.get(item)?.length ?? 0);
@@ -298,7 +306,7 @@ export function classLayout(data, measure = value => String(value).length * 9, s
           bx-ax >= Number(fields.get(a.id).Width) && bx-ax >= Math.abs(by-ay);
         if (separateColumns &&
             a.y < b.y+b.height+16 && b.y < a.y+a.height+16)
-          b.x = Math.max(b.x,a.x+a.width+columnGap);
+          b.x = Math.max(b.x,a.x+a.width+Math.max(columnGap,captionGaps.get(a.id)?.get(b.id) ?? 0));
       }
       for (const [i,b] of byY.entries()) for (let j=0;j<i;j++) {
         const a = byY[j];
@@ -339,7 +347,19 @@ export function classLayout(data, measure = value => String(value).length * 9, s
         const top = Math.min(y,...members.map(n=>n.y-30));
         const right = Math.max(x+Number(frame.fields.Width)*nativeScale,...members.map(n=>n.x+n.width+10));
         const bottom = Math.max(y+Number(frame.fields.Height)*nativeScale,...members.map(n=>n.y+n.height+10));
-        groups.push({name:frame.target?.name ?? frame.fields.Name,x,y:top,width:right-x,height:bottom-top});
+        groups.push({name:frame.target?.name ?? frame.fields.Name,x,y:top,width:right-x,height:bottom-top,
+          members});
+      }
+      if (framed) {
+        groups.sort((a,b)=>a.x-b.x);
+        for (const [i,b] of groups.entries()) for (let j=0;j<i;j++) {
+          const a=groups[j];
+          if (a.y>=b.y+b.height || b.y>=a.y+a.height || b.x>=a.x+a.width+columnGap) continue;
+          const shift=a.x+a.width+columnGap-b.x;
+          b.x+=shift;
+          for (const node of b.members) node.x+=shift;
+        }
+        for (const group of groups) delete group.members;
       }
       const bounds = [...placed,...groups];
       const width = Math.max(...bounds.map(n=>n.x+n.width))+30, height = Math.max(...bounds.map(n=>n.y+n.height))+30;
@@ -483,7 +503,7 @@ export function sequenceLayout(data, { detailedSteps = false } = {}) {
     const indent = Math.min(row.depth ?? 0, 10) * 18;
     const label = row.kind === 'probe' ? `↗ ${row.label.replace(/^«probe»\s*/, '')}` : row.label;
     let labelLines = lines(row.kind === 'note' ? row.text : label, row.kind === 'note' ? Math.floor((550 - indent) / 6.4) : 72);
-    if (row.kind === 'note' && !detailedSteps && labelLines.length > 3) labelLines = [...labelLines.slice(0, 2), '… celý text v detaile kroku'];
+    if (row.kind === 'note' && !detailedSteps && labelLines.length > 3) labelLines = [...labelLines.slice(0, 2), '… full text in step details'];
     const height = Math.max(19, labelLines.length * 15 + (row.kind === 'note' ? 4 : 12));
     const shared = row.kind !== 'note' && row.stepId && row.stepId === step;
     const top = shared ? stepY : y;
@@ -716,12 +736,13 @@ export function classRoute(a, b, boxes, used = [], gutters = [], preferred, keep
     for (const lane of lanes) for (const startX of ports(a)) for (const endX of ports(b))
       consider([startX,startY],[startX,lane],[endX,lane],[endX,endY]);
   }
-  // Expanded members can block every one- or two-gutter route in a native layout.
-  // Walk the free grid along box margins only if the usual routes all failed.
-  if (!best && framed && a!==b) {
+  // Notes and association-class anchors can also need more than two gutters.
+  // Endpoints are not necessarily obstacle boxes, so include them in the grid.
+  if (!best && a!==b) {
     const axis = values=>[...new Set(values)].sort((u,v)=>u-v);
-    const xs=axis([cx(a),cx(b),...boxes.flatMap(n=>[n.x-8,n.x+n.width+8])]);
-    const ys=axis([cy(a),cy(b),...boxes.flatMap(n=>[n.y-8,n.y+n.height+8])]);
+    const anchors=[...boxes,a,b];
+    const xs=axis([cx(a),cx(b),...anchors.flatMap(n=>[n.x-8,n.x+n.width+8])]);
+    const ys=axis([cy(a),cy(b),...anchors.flatMap(n=>[n.y-8,n.y+n.height+8])]);
     const ports=n=>[[[cx(n),n.y-8],[cx(n),n.y]],[[cx(n),n.y+n.height+8],[cx(n),n.y+n.height]],
       [[n.x-8,cy(n)],[n.x,cy(n)]],[[n.x+n.width+8,cy(n)],[n.x+n.width,cy(n)]]];
     const key=([x,y])=>ys.indexOf(y)*xs.length+xs.indexOf(x);
@@ -748,7 +769,7 @@ export function classRoute(a, b, boxes, used = [], gutters = [], preferred, keep
       }
     }
   }
-  if (!best) throw new Error('Medzi prvkami diagramu sa nenašla voľná trasa.');
+  if (!best) throw new Error('No clear route was found between diagram elements.');
   const sharedLength = (p,q,r,s) => p[0]===q[0] && r[0]===s[0] && p[0]===r[0] ?
     Math.max(0,Math.min(Math.max(p[1],q[1]),Math.max(r[1],s[1]))-
       Math.max(Math.min(p[1],q[1]),Math.min(r[1],s[1]))) :
@@ -888,7 +909,7 @@ function classDiagram(svg, data, onOpen, symbols) {
       }
     }
     if (edge.label && (!layout.project || fields.ViewShowName !== 'false')) {
-      const label = edge.label === 'Aggregates' ? 'agregácia' : edge.label;
+      const label = edge.label === 'Aggregates' ? 'Aggregation' : edge.label;
       const segments = path.slice(1).map((p,i)=>[path[i],p]).sort(([a,b],[c,d])=>
         Math.hypot(c[0]-d[0],c[1]-d[1])-Math.hypot(a[0]-b[0],a[1]-b[1]));
       const width = measure(label,'600 14px Arial'), candidates = [];
@@ -952,16 +973,19 @@ function classDiagram(svg, data, onOpen, symbols) {
     group.append(element('path',{class:'association-line',d,fill:'none',stroke:'#315b73','stroke-width':1.5,'stroke-dasharray':'8 5'}));
     group.append(element('path',{class:'association-hit',d,fill:'none','aria-hidden':'true'}));
   }
-  for (const box of noteBoxes) {
-    for (const node of box.nodes) svg.append(element('polyline', {
-      points: classRoute(node,box,boxes,used,gutters).map(p=>p.join(',')).join(' '), fill:'none',
-      stroke: '#738796', 'stroke-width': 1.5, 'stroke-dasharray': '6 4', 'pointer-events': 'none',
-    }));
+  for (const [index,box] of noteBoxes.entries()) {
+    for (const node of box.nodes) {
+      const points = classRoute(node,box,boxes,used,gutters).map(p=>p.join(',')).join(' ');
+      const connection = {'data-connection':`class-note-${index}-${node.id}`};
+      svg.append(element('polyline', {points,fill:'none',stroke:'#738796','stroke-width':1.5,
+        'stroke-dasharray':'6 4',class:'edge',role:'button',tabindex:0,'aria-label':'Note connection',...connection}));
+      svg.append(element('polyline',{points,class:'connection-hit','aria-hidden':'true',...connection}));
+    }
   }
   // Place end labels first, after all connector geometry is known.
   for (const {group,value,width,candidates,end} of captions.sort((a,b)=>Number(b.end)-Number(a.end))) {
     let best, min = Infinity;
-    for (const [x,y] of candidates) {
+    const consider = (x,y) => {
       const l=x-2, r=x+width+2, t=y-15, b=y+4;
       const intersects = (x1,y1,x2,y2) => x1<r && x2>l && y1<b && y2>t;
       const score = boxes.filter(n=>intersects(n.x,n.y,n.x+n.width,n.y+n.height)).length*1000 +
@@ -969,7 +993,17 @@ function classDiagram(svg, data, onOpen, symbols) {
         used.filter(([p,q])=>intersects(Math.min(p[0],q[0]),Math.min(p[1],q[1]),
           Math.max(p[0],q[0]),Math.max(p[1],q[1]))).length;
       if (score<min) { min=score; best=[x,y]; }
-      if (!score) break;
+    };
+    for (const [x,y] of candidates) {
+      consider(x,y);
+      if (!min) break;
+    }
+    for (let distance=20; distance<=240 && min>=100; distance+=20) {
+      for (const [x,y] of candidates) {
+        for (const [dx,dy] of [[0,-distance],[0,distance],[-distance,0],[distance,0]])
+          consider(x+dx,y+dy);
+        if (min<100) break;
+      }
     }
     const [x,y]=best;
     occupied.push([x-2,y-15,x+width+2,y+4]);
@@ -977,6 +1011,9 @@ function classDiagram(svg, data, onOpen, symbols) {
   }
   for (const node of layout.nodes) {
     const group = element('g', { class: 'symbol uml-class', 'aria-label': node.name });
+    group.dataset.copyText = [node.stereotype && `«${node.stereotype}»`,node.name,
+      ...node.attributes.map(member=>memberLabel(member,false,node.signature)),
+      ...node.operations.map(member=>memberLabel(member,true,node.signature))].filter(Boolean).join('\n');
     group.dataset.text = normalize([node.name, ...node.attributes.map(item => memberLabel(item, false)), ...node.operations.map(item => memberLabel(item, true, true))].join(' '));
     interactive(group, node.target, onOpen);
     const palette = stereotypePalette(node.kind);
@@ -991,6 +1028,8 @@ function classDiagram(svg, data, onOpen, symbols) {
       const label = text(group, rows.length === 1 ? rows[0] : '', x, y += 21, {
         'text-anchor':'start', 'font-style':section === 'operations' && member.isAbstract ? 'italic' : 'normal',
         'text-decoration':member.isStatic ? 'underline' : 'none' });
+      label.dataset.copyText = memberLabel(member,section==='operations',node.signature);
+      if (section==='attributes') label.dataset.attributeName = member.name;
       if (rows.length > 1) {
         label.dataset.wrapped = 'true';
         label.setAttribute('style','white-space:pre');
@@ -1032,8 +1071,14 @@ function classDiagram(svg, data, onOpen, symbols) {
     top = Math.min(top,a[1],b[1]);
     bottom = Math.max(bottom,a[1],b[1]);
   }
+  for (const [l,t,r,b] of occupied) {
+    left = Math.min(left,l-8);
+    right = Math.max(right,r+8);
+    top = Math.min(top,t-8);
+    bottom = Math.max(bottom,b+8);
+  }
   return { box: [left, top, right - left, bottom - top],
-    notice: `${data.classes.length} tried · ${data.edges.length} vzťahov · atribúty, operácie, roly a kardinality čítané priamo z diagramu.${missing.length ? ` ${missing.length} spojení nemá zobrazené oba konce.` : ''}` };
+    notice: missing.length ? `${missing.length} connections do not have both endpoints displayed.` : '' };
 }
 
 function stereotypePalette(stereotype) {
@@ -1049,6 +1094,13 @@ function sequenceDiagram(svg, data, onOpen, options) {
   const eventMarker = element('marker', { id: 'uml-event-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' });
   eventMarker.append(element('path', { d: 'M 0 0 L 10 5 L 0 10', fill: 'none', stroke: '#315b73' }));
   defs.append(eventMarker);
+  for (const event of [false,true]) {
+    const traced = element('marker',{id:event ? 'uml-event-arrow-traced' : 'uml-message-arrow-traced',
+      viewBox:'0 0 10 10',refX:9,refY:5,markerWidth:7,markerHeight:7,orient:'auto-start-reverse'});
+    traced.append(element('path',{d:event ? 'M 0 0 L 10 5 L 0 10' : 'M 0 0 L 10 5 L 0 10 Z',
+      class:event ? 'connection-marker-open' : 'connection-marker-filled'}));
+    defs.append(traced);
+  }
   svg.append(defs);
   const heading = text(svg, data.title ?? '', 12, 19, { 'text-anchor': 'start', 'text-decoration': 'underline', 'font-weight': 'bold' });
   interactive(heading, { id: 'current' }, onOpen, 'callers');
@@ -1067,6 +1119,7 @@ function sequenceDiagram(svg, data, onOpen, options) {
     interactive(group, participant.target, onOpen, participant.target?.nativeClass === '_Ent2_Class' ? 'class' : undefined);
     const labels = [...[participant.stereotype, ...(participant.custom ?? [])].filter(Boolean).map(s => `«${s}»`),
       ...(participant.instance ? [participant.instance] : []), `:${participant.name}`];
+    group.dataset.copyText = labels.join('\n');
     const gap = Math.min(participant.x - (layout.participants[index - 1]?.x ?? -Infinity),
       (layout.participants[index + 1]?.x ?? Infinity) - participant.x);
     const width = Math.max(28, Math.min(gap - 4, Math.max(...labels.map(s => s.length * 7 + 10))));
@@ -1079,9 +1132,16 @@ function sequenceDiagram(svg, data, onOpen, options) {
       ...(line.length * 6.5 > width - 4 ? { textLength: width - 4, lengthAdjust: 'spacingAndGlyphs' } : {}) }));
     svg.append(group);
   }
-  for (const row of layout.rows) {
+  for (const [rowIndex,row] of layout.rows.entries()) {
     const group = element('g', { class: `symbol uml-sequence-${row.kind}` });
+    if (row.kind !== 'note') {
+      group.setAttribute('data-connection',`sequence-${row.id ?? rowIndex}`);
+      group.setAttribute('role','button');
+      group.setAttribute('tabindex','0');
+      group.setAttribute('aria-label',row.label || 'Connection');
+    }
     group.dataset.text = normalize(row.kind === 'note' ? row.text : row.label);
+    group.dataset.copyText = row.kind==='note' ? row.text : row.label?.replace(/^«probe»\s*/,'') ?? '';
     if (row.kind === 'note') {
       interactive(group, { id: row.id }, onOpen);
       const title = element('title');
@@ -1090,7 +1150,7 @@ function sequenceDiagram(svg, data, onOpen, options) {
       const x = 112 + row.indent;
       text(group, row.number ?? '', 12, row.y, { 'text-anchor': 'start', 'font-size': 12 });
       for (let offset = 18; offset <= row.indent; offset += 18)
-        group.append(element('line', { x1: 102 + offset, x2: 102 + offset, y1: row.y - 12, y2: row.y - 12 + row.height, stroke: '#333' }));
+        group.append(element('line', { x1: 102 + offset, x2: 102 + offset, y1: row.y - 12, y2: row.y + (row.lines.length-1)*15 + 2, stroke: '#333' }));
       row.lines.forEach((line, index) => text(group, line, x, row.y + index * 15, { 'text-anchor': 'start', 'font-size': 12 }));
     } else if (row.kind === 'probe') {
       const x = positions.get(row.participant);
@@ -1098,6 +1158,7 @@ function sequenceDiagram(svg, data, onOpen, options) {
       interactive(group, row.target, onOpen, 'sequence');
       group.append(element('line', { x1: x, y1: row.y - 6, x2: x + 145, y2: row.y - 6, stroke: '#111' }),
         element('circle', { cx: x + 145, cy: row.y - 6, r: 4, fill: 'white', stroke: '#111' }));
+      group.append(element('line',{x1:x,y1:row.y-6,x2:x+145,y2:row.y-6,class:'connection-hit','aria-hidden':'true'}));
       row.lines.forEach((line, index) => text(group, line, x + 35, row.y + 8 + index * 15, { 'text-anchor': 'start', 'font-size': 12 }));
     } else {
       const source = positions.get(row.source), destination = positions.get(row.destination);
@@ -1105,9 +1166,13 @@ function sequenceDiagram(svg, data, onOpen, options) {
       interactive(group, row.target, onOpen, 'message');
       const arrow = row.event ? 'url(#uml-event-arrow)' : 'url(#uml-message-arrow)';
       if (source === destination) group.append(element('polyline', { points: `${source},${row.y} ${source + 90},${row.y} ${source + 90},${row.y + 28} ${source},${row.y + 28}`,
-        stroke: '#315b73', fill: 'none', 'marker-end': arrow, 'stroke-width': 1.5 }));
+        stroke: '#315b73', fill: 'none', 'marker-end': arrow, 'stroke-width': 1.5,
+        class:`sequence-message-line${row.event ? ' sequence-event-line' : ''}` }));
       else group.append(element('line', { x1: source, y1: row.y, x2: destination, y2: row.y, stroke: '#111',
-        'marker-end': arrow, 'stroke-width': 1.5 }));
+        'marker-end': arrow, 'stroke-width': 1.5,class:`sequence-message-line${row.event ? ' sequence-event-line' : ''}` }));
+      group.append(source === destination
+        ? element('polyline',{points:`${source},${row.y} ${source+90},${row.y} ${source+90},${row.y+28} ${source},${row.y+28}`,class:'connection-hit','aria-hidden':'true'})
+        : element('line',{x1:source,y1:row.y,x2:destination,y2:row.y,class:'connection-hit','aria-hidden':'true'}));
       if (!row.event) group.append(element('rect', { x: destination - 3, y: row.y, width: 6, height: 10, fill: '#ccc', stroke: '#222' }));
       row.lines.forEach((line, index) => text(group, line,
         (source + destination) / 2, row.y + 13 + index * 15, { 'font-size': 12 }));

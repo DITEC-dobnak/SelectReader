@@ -114,7 +114,7 @@ export async function withDatastore(server, repository, action, {
     const catalog = await repositories(server, { port: brokerPort });
     const matches = catalog.repositories.filter(entry => entry.name === repository);
     if (matches.length !== 1) throw new ModelReadError('MODEL_REPOSITORY',
-      matches.length ? 'Repozitár nie je jednoznačný na zvolenom serveri.' : 'Repozitár sa už v katalógu servera nenachádza.', 409);
+      matches.length ? 'The repository is ambiguous on the selected server.' : 'The repository is no longer in the server catalog.', 409);
     const target = matches[0];
     validateEndpoint(target.server, target.port);
     stage = 'windows';
@@ -122,7 +122,7 @@ export async function withDatastore(server, repository, action, {
     if (authentication.method !== 'windows-smb' || authentication.shareReadable !== true ||
         authentication.networkIdentityVerified !== true || authentication.credentialsRequested !== false ||
         authentication.persistentMapping !== false)
-      throw new ModelReadError('MODEL_WINDOWS', 'Windows sieťové pripojenie nebolo overené.', 403);
+      throw new ModelReadError('MODEL_WINDOWS', 'The Windows network connection has not been verified.', 403);
     const identity = authentication.verifiedUserId;
     identityBytes(identity);
     stage = 'datastore';
@@ -140,10 +140,10 @@ export async function withDatastore(server, repository, action, {
     if (error instanceof WindowsShareError)
       throw new ModelReadError(error.code, error.message, error.status);
     if (isTransientRead(error.code))
-      throw new ModelReadError(error.code, `Spojenie pri čítaní bolo prerušené (krok ${stage}, ${error.code}).`);
+      throw new ModelReadError(error.code, `The connection was interrupted while reading (stage ${stage}, ${error.code}).`);
     const code = Number.isInteger(error.serverCode) ? error.serverCode : undefined;
     throw new ModelReadError('MODEL_CONNECTION',
-      `Priame načítanie modelov zlyhalo (krok ${stage}${code ? `, kód ${code}` : ''}). Žiadny alternatívny konektor ani UserIdent sa nespustil.`,
+      `Direct model loading failed (stage ${stage}${code ? `, code ${code}` : ''}). No alternative connector or UserIdent was started.`,
       502, code);
   }
 

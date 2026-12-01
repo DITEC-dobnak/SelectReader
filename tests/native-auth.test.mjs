@@ -69,7 +69,7 @@ const input = port => ({ server: '127.0.0.1', port, repository: 'Example', usern
 
 test('validates qualified usernames and preserves valid UTF-8 without lossy substitution', () => {
   assert.deepEqual(credentials({ ...input(9700), username: 'TEST\\test-user', domain: '' }), input(9700));
-  assert.throws(() => credentials({ ...input(9700), username: 'OTHER\\test-user' }), /samostatne/);
+  assert.throws(() => credentials({ ...input(9700), username: 'OTHER\\test-user' }), /separately/);
   assert.equal(credentials({ ...input(9700), password: 'Unicode-á€č' }).password, 'Unicode-á€č');
   assert.throws(() => credentials({ ...input(9700), password: 'invalid-\ud800' }), /Unicode/);
   assert.throws(() => credentials({ ...input(9700), password: 'x'.repeat(256) }), /255/);

@@ -12,50 +12,50 @@ export class AuthenticationError extends Error {
 function field(value, name, { optional = false } = {}) {
   if (optional && (value === undefined || value === '')) return '';
   if (typeof value !== 'string' || !value || /[\u0000-\u001f\u007f-\u009f]/.test(value) || Buffer.byteLength(value, 'utf8') > 255)
-    throw new AuthenticationError('AUTH_INPUT', `Neplatné pole ${name}; podporovaný limit je 255 bajtov.`);
+    throw new AuthenticationError('AUTH_INPUT', `Invalid ${name} field; the supported limit is 255 bytes.`);
   if ([...value].some(character => {
     const point = character.codePointAt(0);
     return point >= 0xd800 && point <= 0xdfff;
   }))
-    throw new AuthenticationError('AUTH_ENCODING', 'Prihlasovacie pole obsahuje neplatný Unicode znak. Údaje sa nenahrádzajú a neodošlú.');
+    throw new AuthenticationError('AUTH_ENCODING', 'A login field contains an invalid Unicode character. The data will not be substituted or sent.');
   return value;
 }
 
 export function loginTarget(input) {
-  if (!input || typeof input !== 'object') throw new AuthenticationError('AUTH_INPUT', 'Chýbajú parametre pripojenia.');
+  if (!input || typeof input !== 'object') throw new AuthenticationError('AUTH_INPUT', 'Missing connection parameters.');
   try { validateEndpoint(input.server, input.port); }
-  catch { throw new AuthenticationError('AUTH_INPUT', 'Zadajte platný server a port brokera.'); }
+  catch { throw new AuthenticationError('AUTH_INPUT', 'Enter a valid server and broker port.'); }
   if (input.allowPlaintext !== undefined && typeof input.allowPlaintext !== 'boolean')
-    throw new AuthenticationError('AUTH_INPUT', 'Súhlas s nešifrovaným prenosom musí byť výslovný.');
-  const repository = field(input.repository, 'repozitár');
-  if (/[\\/]/.test(repository)) throw new AuthenticationError('AUTH_INPUT', 'Neplatný názov repozitára.');
+    throw new AuthenticationError('AUTH_INPUT', 'Consent to unencrypted transmission must be explicit.');
+  const repository = field(input.repository, 'repository');
+  if (/[\\/]/.test(repository)) throw new AuthenticationError('AUTH_INPUT', 'Invalid repository name.');
   return { server: input.server, port: input.port, repository, ...(input.allowPlaintext === true ? { allowPlaintext: true } : {}) };
 }
 
 export function credentials(input) {
   const target = loginTarget(input);
-  let username = field(input.username, 'meno'), domain = field(input.domain, 'doména', { optional: true });
-  const password = field(input.password, 'heslo', { optional: true });
+  let username = field(input.username, 'username'), domain = field(input.domain, 'domain', { optional: true });
+  const password = field(input.password, 'password', { optional: true });
   if (username.includes('\\')) {
     const parts = username.split('\\');
     if (parts.length !== 2 || !parts[0] || !parts[1] || (domain && domain !== parts[0]))
-      throw new AuthenticationError('AUTH_INPUT', 'Zadajte meno a doménu samostatne alebo použite tvar DOMENA\\meno.');
+      throw new AuthenticationError('AUTH_INPUT', 'Enter the username and domain separately or use DOMAIN\\username.');
     [domain, username] = parts;
   }
-  if (domain.includes('\\')) throw new AuthenticationError('AUTH_INPUT', 'Neplatný tvar domény.');
+  if (domain.includes('\\')) throw new AuthenticationError('AUTH_INPUT', 'Invalid domain format.');
   return { ...target, username, domain, password };
 }
 
 export function userIdentRequest(input, { operatingSystem } = {}) {
   if (!['windows', 'unix'].includes(operatingSystem))
-    throw new AuthenticationError('AUTH_PLATFORM', 'Broker neoznámil podporovaný operačný systém servera; prihlasovacie údaje sa neodošlú.', 501);
-  const repository = field(input.repository, 'repozitár'), username = field(input.username, 'meno');
-  const domain = field(input.domain, 'doména', { optional: true });
-  const qualifiedUser = field(operatingSystem === 'windows' && domain ? `${domain}\\${username}` : username, 'úplné meno účtu');
+    throw new AuthenticationError('AUTH_PLATFORM', 'The broker did not report a supported server operating system; credentials will not be sent.', 501);
+  const repository = field(input.repository, 'repository'), username = field(input.username, 'username');
+  const domain = field(input.domain, 'domain', { optional: true });
+  const qualifiedUser = field(operatingSystem === 'windows' && domain ? `${domain}\\${username}` : username, 'qualified username');
   const repositoryLength = Buffer.byteLength(repository, 'utf8');
-  const parts = [qualifiedUser, field(input.password, 'heslo', { optional: true }), username, domain];
+  const parts = [qualifiedUser, field(input.password, 'password', { optional: true }), username, domain];
   const lengths = parts.map(value => Buffer.byteLength(value, 'utf8'));
-  if (repositoryLength > 255 || lengths.some(length => length > 255)) throw new AuthenticationError('AUTH_INPUT', 'Prekročený limit prihlasovacieho protokolu.');
+  if (repositoryLength > 255 || lengths.some(length => length > 255)) throw new AuthenticationError('AUTH_INPUT', 'Login protocol limit exceeded.');
   const prefixSize = length => length < 255 ? 1 : 3;
   const listLength = 2 + lengths.reduce((sum, length) => sum + prefixSize(length) + length, 0);
   const version = clientVersionFields();
@@ -90,32 +90,32 @@ export function userIdentRequest(input, { operatingSystem } = {}) {
 async function profile(exchange, repository, operatingSystem, server) {
   const info = parseLoginContexts(await exchange(loginContextsRequest()));
   const record = (await readCatalog(exchange, server)).find(entry => entry.name === repository);
-  if (!record) throw new AuthenticationError('AUTH_REPOSITORY', 'Repozitár sa na tomto brokeri nenašiel.', 404);
+  if (!record) throw new AuthenticationError('AUTH_REPOSITORY', 'The repository was not found on this broker.', 404);
   if (info.mode !== 'client' || !['default', 'user_ident_by_file'].includes(record.authenticationContext) ||
       !info.contexts.includes(record.authenticationContext))
-    throw new AuthenticationError('AUTH_MECHANISM', 'Tento autentifikačný profil zatiaľ nie je podporovaný. Klient podporuje iba overenie UserIdent; ADS/Windows SSO nie je implementované.', 501);
+    throw new AuthenticationError('AUTH_MECHANISM', 'This authentication profile is not yet supported. The client only supports UserIdent verification; ADS/Windows SSO is not implemented.', 501);
   if (!['windows', 'unix'].includes(operatingSystem))
-    throw new AuthenticationError('AUTH_PLATFORM', 'Broker neoznámil podporovaný operačný systém servera; prihlasovacie údaje sa neodošlú.', 501);
+    throw new AuthenticationError('AUTH_PLATFORM', 'The broker did not report a supported server operating system; credentials will not be sent.', 501);
   return { context: record.authenticationContext, mechanism: 'UserIdent', operatingSystem };
 }
 
 export function publicAuthenticationError(error) {
   if (error instanceof AuthenticationError) return error;
   if (error?.code === 'BROKER_PLATFORM')
-    return new AuthenticationError('AUTH_PLATFORM', 'Operačný systém servera nezodpovedá overenému profilu. Prihlasovacie údaje sa neodošlú.', 501);
+    return new AuthenticationError('AUTH_PLATFORM', 'The server operating system does not match the verified profile. Credentials will not be sent.', 501);
   if (error?.serverCode === 7942)
     return new AuthenticationError('AUTH_USER_NOT_FOUND',
-      'Server nenašiel účet v UserIdent (kód 7942). Pri účte s doménou skontroluj tvar DOMENA\\meno a jeho registráciu na serveri podľa návodu. Táto chyba nepotvrdzuje nesprávne heslo. Údaje neboli uložené.',
+      'The server did not find the account in UserIdent (code 7942). For a domain account, check the DOMAIN\\username format and its registration on the server as described in the instructions. This error does not confirm an incorrect password. Credentials were not saved.',
       401, 7942);
   if (error?.serverCode === 7943)
     return new AuthenticationError('AUTH_BAD_PASSWORD',
-      'Server odmietol heslo pre účet v UserIdent (kód 7943). Údaje neboli uložené.',
+      'The server rejected the password for the UserIdent account (code 7943). Credentials were not saved.',
       401, 7943);
   if (Number.isInteger(error?.serverCode))
-    return new AuthenticationError('AUTH_REJECTED', `Server odmietol overenie účtu (kód ${error.serverCode}). Údaje neboli uložené.`, 401, error.serverCode);
+    return new AuthenticationError('AUTH_REJECTED', `The server rejected account verification (code ${error.serverCode}). Credentials were not saved.`, 401, error.serverCode);
   if (/CERT|TLS|SSL|SELF_SIGNED/.test(String(error?.code ?? '')))
-    return new AuthenticationError('AUTH_TLS', 'Zabezpečené spojenie sa nepodarilo overiť. Skontrolujte TLS port a dôveryhodnosť certifikátu; heslo nebolo odoslané nešifrovane.', 502);
-  return new AuthenticationError('AUTH_CONNECTION', 'Priame overenie sa nepodarilo. Skontrolujte server, port a zvolený spôsob pripojenia. Automatické prepnutie spojenia ani náhradný konektor sa nepoužili.', 502);
+    return new AuthenticationError('AUTH_TLS', 'The secure connection could not be verified. Check the TLS port and certificate trust; the password was not sent unencrypted.', 502);
+  return new AuthenticationError('AUTH_CONNECTION', 'Direct verification failed. Check the server, port and selected connection method. No automatic connection switch or fallback connector was used.', 502);
 }
 
 export async function prepareAuthentication(input, { ca, timeoutMs = 5000 } = {}) {
@@ -137,7 +137,7 @@ export async function verifyCredentials(input, { ca, timeoutMs = 5000 } = {}) {
       const reply = fields(frameBody(await exchange(packet), 0x0102));
       const user = reply.get(0x02);
       if (!Buffer.isBuffer(user) || !user.length || user.some(byte => byte < 0x20 || byte === 0x7f))
-        throw new AuthenticationError('AUTH_RESPONSE', 'Server nevrátil platné potvrdenie overeného účtu.', 502);
+        throw new AuthenticationError('AUTH_RESPONSE', 'The server did not return valid confirmation of the verified account.', 502);
       return { ...authProfile, encrypted, credentialsVerified: true, modelAccessVerified: false, modelReadingSupported: false };
     });
   } catch (error) { throw publicAuthenticationError(error); }

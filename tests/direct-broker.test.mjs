@@ -79,7 +79,7 @@ test('8.1 local records inherit only the explicitly known query endpoint and ret
     { server: 'test-server', name: 'Remote', port: 6201 },
   ]);
   assert.throws(() => parseCatalog(frame), /queried endpoint/);
-  assert.throws(() => parseCatalog(frame, 'http://invalid/'), /nie URL/);
+  assert.throws(() => parseCatalog(frame, 'http://invalid/'), /not a URL/);
 });
 
 test('rejects unknown profiles, wrong operations, incomplete framing and invalid rows', () => {
@@ -144,10 +144,10 @@ test('EOF, timeouts and non-Enabler endpoints are explicit errors, not empty suc
   const closed = await tcp(t, socket => socket.end());
   await assert.rejects(listDatastores('127.0.0.1', { port: closed }), /closed/);
   const stalled = await tcp(t, () => {});
-  await assert.rejects(listDatastores('127.0.0.1', { port: stalled, timeoutMs: 30 }), /neodpovedalo/);
+  await assert.rejects(listDatastores('127.0.0.1', { port: stalled, timeoutMs: 30 }), /did not respond/);
   const http = await tcp(t, socket => socket.end('HTTP/1.1 200 OK\r\n\r\n'));
   await assert.rejects(listDatastores('127.0.0.1', { port: http }), /Enabler/);
-  await assert.rejects(listDatastores('http://server/'), /nie URL/);
+  await assert.rejects(listDatastores('http://server/'), /not a URL/);
   await assert.rejects(listDatastores('server', { port: -1 }), /port/);
 });
 

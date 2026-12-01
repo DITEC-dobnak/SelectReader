@@ -51,8 +51,8 @@ public sealed class ReaderTray : IDisposable
             if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; console.Hide(); }
         };
         tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowConsole(); };
-        menu.Items.Add("Zobraziť konzolu", null, (s, e) => ShowConsole());
-        menu.Items.Add("Ukončiť Reader", null, (s, e) => RequestStop());
+        menu.Items.Add("Show console", null, (s, e) => ShowConsole());
+        menu.Items.Add("Exit Reader", null, (s, e) => RequestStop());
         tray.ContextMenuStrip = menu;
         timer.Tick += (s, e) => CheckServer();
     }
@@ -99,8 +99,8 @@ public sealed class ReaderTray : IDisposable
         } catch (WebException error) {
             using (var response = error.Response as HttpWebResponse) {
                 string reason = response != null && response.StatusCode == HttpStatusCode.Conflict
-                    ? "Najprv dokonči alebo zastav export a zavri výber priečinka." : error.Message;
-                MessageBox.Show(reason, "Reader sa nepodarilo ukončiť", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    ? "Finish or stop the export and close the folder picker first." : error.Message;
+                MessageBox.Show(reason, "Could not exit Reader", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
     }
@@ -121,7 +121,7 @@ public sealed class ReaderTray : IDisposable
         tray.Visible = false;
         if (code != 0) {
             ShowConsole();
-            MessageBox.Show(console, "Reader sa nepodarilo spustiť alebo bol prerušený. Pozri výpis konzoly.",
+            MessageBox.Show(console, "Reader could not start or was interrupted. Check the console output.",
                 "Select Reader", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         Application.ExitThread();

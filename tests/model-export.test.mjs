@@ -88,7 +88,7 @@ test('whole model uses fresh diagram list, publishes only on success and resumes
   assert.match(await get('State Diagrams/A.md'),/```mermaid\nstateDiagram-v2/);
   assert.match(await get('Events.md'),/\| Event \| Description \| Used in \|/);
   assert.match(await get('Other classes.md'),/^# Other classes\n/);
-  await assert.rejects(exportModel(selection,base,{catalog:async()=>({complete:false})}),/nie je úplný/);
+  await assert.rejects(exportModel(selection,base,{catalog:async()=>({complete:false})}),/diagram list is incomplete/);
   const repeat=()=>exportModel(selection,base,{catalog,session:async(s,ctx,fn)=>fn(detail)});
   const copies=await Promise.all([repeat(),repeat()]);
   assert.deepEqual(copies.map(r=>r.path).sort(),[`${result.path}_2`,`${result.path}_3`]);
@@ -102,6 +102,20 @@ test('page names protect indexes and handle case, reserved names, separators and
   assert.ok(names.includes('class diagrams/_con.md'));
   assert.ok(names.includes('class diagrams/a_b (2).md'));
   assert.ok(!names.includes('class diagrams/index.md'));
+});
+
+test('sequence export uses English system labels and warnings while preserving model text', () => {
+  const page = { id:'sequence', name:'Žiadosť', file:'Object Sequence Diagrams/Request.md', refs:new Set(), back:new Set() };
+  const uml = { kind:'sequence', participants:[{id:'system', systemBoundary:true}], rows:[],
+    stepCount:1, messageCount:0, unplacedCount:1, unplaced:[{kind:'note', text:'Overenie žiadosti'}] };
+  const text = renderPage(page, {attributes:{Description:'Popis žiadosti'}, relations:[], diagram:{uml, symbols:[]}},
+    {selection, byName:new Map()}).join('\n');
+  assert.match(text, /^# Žiadosť/);
+  assert.match(text, /## Description\n\nPopis žiadosti/);
+  assert.match(text, /- Participants: System/);
+  assert.match(text, /> Warning: 1 of 1 steps have no verified order\./);
+  assert.match(text, /### Steps without verified order\n\n- Overenie žiadosti/);
+  assert.match(text, /participant psystem as System/);
 });
 
 test('class page restores COM sections and sequence links target the exact overloaded operation',async t=>{

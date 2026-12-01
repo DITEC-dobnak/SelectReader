@@ -2,16 +2,19 @@ import { Diagram } from './diagram.mjs';
 import { descriptionText } from './uml.mjs';
 import { groupRelationshipCategories, groupRelationshipChildren } from './relationships.mjs';
 import { searchableSelect } from './searchable-select.mjs';
+import { renderChangelog } from './changelog.mjs';
+import { orderedTabs, tabDropOrder } from './tab-order.mjs';
 
 const $ = id => document.getElementById(id);
+const diagramSearches = new WeakMap();
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
   const dark = (localStorage.getItem('select-reader:theme') ?? (systemTheme.matches ? 'dark' : 'light')) === 'dark';
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  $('theme-toggle').setAttribute('aria-pressed', String(dark));
+  $('theme-toggle').checked = dark;
 }
-$('theme-toggle').addEventListener('click', () => {
-  localStorage.setItem('select-reader:theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+$('theme-toggle').addEventListener('change', () => {
+  localStorage.setItem('select-reader:theme', $('theme-toggle').checked ? 'dark' : 'light');
   applyTheme();
 });
 systemTheme.addEventListener('change', applyTheme);
@@ -64,14 +67,35 @@ applyTheme();
   }
   setupDivider('catalog-divider','catalog','--catalog-width',1);
 function collapseCatalog(collapsed) {
-  $('catalog').classList.toggle('collapsed', collapsed);
+  const catalog = $('catalog');
+  catalog.classList.toggle('collapsed', collapsed);
   const toggle = $('catalog-toggle');
   toggle.setAttribute('aria-expanded', String(!collapsed));
-  toggle.title = collapsed ? 'Rozbaliť katalóg' : 'Zbaliť katalóg';
-  toggle.setAttribute('aria-label', toggle.title);
-  toggle.textContent = collapsed ? '»' : '«';
+  if (collapsed) {
+    catalog.setAttribute('role', 'button');
+    catalog.setAttribute('aria-label', 'Expand catalog');
+    catalog.setAttribute('aria-expanded', 'false');
+    catalog.tabIndex = 0;
+    catalog.title = 'Expand catalog';
+    catalog.focus();
+  } else {
+    for (const name of ['role', 'aria-label', 'aria-expanded', 'tabindex', 'title']) catalog.removeAttribute(name);
+    $('search').focus();
+  }
 }
-$('catalog-toggle').addEventListener('click', () => collapseCatalog(!$('catalog').classList.contains('collapsed')));
+$('catalog-toggle').addEventListener('click', event => {
+  event.stopPropagation();
+  collapseCatalog(true);
+});
+$('catalog').addEventListener('click', () => {
+  if ($('catalog').classList.contains('collapsed')) collapseCatalog(false);
+});
+$('catalog').addEventListener('keydown', event => {
+  if ($('catalog').classList.contains('collapsed') && ['Enter', ' '].includes(event.key)) {
+    event.preventDefault();
+    collapseCatalog(false);
+  }
+});
 function setText(id, value) {
   const node = $(id);
   if (node.textContent !== value) node.textContent = value;
@@ -124,35 +148,58 @@ function setupInspector(stage, number) {
     for (const button of dock.querySelectorAll('button'))
       button.setAttribute('aria-pressed',String(button.dataset.position===stage.dataset.dock));
     divider.setAttribute('aria-orientation',bottom?'horizontal':'vertical');
-    const label = bottom ? 'Výška detailu' : 'Šírka detailu';
+    const label = bottom ? 'Details height' : 'Details width';
     divider.setAttribute('aria-label',label);
-    divider.title = `${label}: potiahni alebo použi šípky`;
+    divider.title = `${label}: drag or use the arrow keys`;
   };
   place(localStorage.getItem(dockKey)==='bottom');
   for (const button of dock.querySelectorAll('button')) button.addEventListener('click',()=>{
     place(button.dataset.position==='bottom');
     localStorage.setItem(dockKey,stage.dataset.dock);
-    localStorage.setItem(visibilityKey,'open');
   });
   setupDivider(elements['inspector-divider'].id,elements['class-inspector'].id,'--inspector-width',-1,stage,suffix);
-  elements['close-inspector'].addEventListener('click',()=>{
-    localStorage.setItem(visibilityKey,'closed');
-    closeInspector(stage);
+  elements['close-inspector'].setAttribute('aria-controls',elements['inspector-fields'].id);
+  elements['close-inspector'].addEventListener('click',event=>{
+    event.stopPropagation();
+    setInspectorCollapsed(stage,true,true);
   });
-  inspectors.set(stage,{aside:elements['class-inspector'],panel:elements['inspector-fields'],name:elements['inspector-name'],sequence:0,element:null,visibilityKey});
+  inspectors.set(stage,{aside:elements['class-inspector'],panel:elements['inspector-fields'].querySelector('.inspector-content'),warnings:elements['class-inspector'].querySelector('.inspector-warnings'),name:elements['inspector-name'],sequence:0,element:null,visibilityKey});
+  const aside = elements['class-inspector'];
+  aside.addEventListener('click',()=>{
+    if (aside.classList.contains('collapsed')) setInspectorCollapsed(stage,false,true);
+  });
+  aside.addEventListener('keydown',event=>{
+    if (aside.classList.contains('collapsed') && ['Enter',' '].includes(event.key)) {
+      event.preventDefault();
+      setInspectorCollapsed(stage,false,true);
+    }
+  });
+  setInspectorCollapsed(stage,localStorage.getItem(visibilityKey)==='closed');
   stage.querySelector('.inspector-back').addEventListener('click',()=>{
     const previous=inspectors.get(stage).element?.previous;
-    if(previous)inspectDiagramElement(previous.id,previous.link,stage,null,true,previous);
+    if(previous)inspectDiagramElement(previous.id,previous.link,stage,null,previous);
   });
 }
 setupInspector(mainStage,1);
 const diagram = new Diagram($('diagram'), $('diagram-notice'), (id, link) => {
-  if (['sequence', 'class'].includes(diagram.data?.uml?.kind))
-    return inspectDiagramElement(link === 'callers' ? selectedId : id, link);
-  return openLinkedDetail(id);
+  return inspectDiagramElement(link === 'callers' ? selectedId : id, link);
 });
-let dragEntry = null;
+const mainPane = {
+  root:$('main-pane'),view:diagram,tabs:diagramTabs,
+  get activeId() { return selectedId; },
+  open:entry=>openDetail(entry.id,entry),close:closeDiagramTab,draw:renderDiagramTabs,
+};
+const paneControllers = new Map([[mainPane.root,mainPane]]);
+mainPane.root.tabIndex = -1;
+let contextMenu = null;
+bindElementMenu(mainPane);
+let dragEntry = null, dragPreview = null;
 let dropTarget = null;
+let tabDropMarker = null;
+function clearTabDropMarker() {
+  tabDropMarker?.classList.remove('tab-drop-before','tab-drop-after');
+  tabDropMarker = null;
+}
 function setDropTarget(root) {
   if (root === dropTarget) return;
   dropTarget?.classList.remove('diagram-drop-target');
@@ -160,7 +207,7 @@ function setDropTarget(root) {
   root?.classList.add('diagram-drop-target');
 }
 const loadingClocks = new Map();
-function startLoading(element, label='Načítavam diagram…') {
+function startLoading(element, label='Loading diagram…') {
   const timer = element.querySelector('[role=timer]');
   element.querySelector('.loading-label').textContent = label;
   timer.textContent = formatElapsed(0);
@@ -174,8 +221,9 @@ function stopLoading(element) {
 const extraPanes = [2,3,4].map(createPane);
 function createPane(number) {
   const root = $('compare-template').content.firstElementChild.cloneNode(true);
+  root.tabIndex = -1;
   $('diagram-pair').append(root);
-  root.setAttribute('aria-label',`Okno ${number}`);
+  root.setAttribute('aria-label',`Pane ${number}`);
   const find = selector => root.querySelector(selector);
   const stage = find('.diagram-stage'), bar = find('.window-tabs'), notice = find('.diagram-notice');
   const heading = find('.pane-heading'), favorite = find('[data-command=favorite]'), refresh = find('[data-command=refresh]');
@@ -184,7 +232,7 @@ function createPane(number) {
   stage.append(loading);
   stage.id = `pane-content-${number}`;
   setupInspector(stage,number);
-  bar.setAttribute('aria-label',`Karty okna ${number}`);
+  bar.setAttribute('aria-label',`Pane ${number} tabs`);
   const tabs = new Map();
   let active = null, version = 0;
   const inspect = (id,link) => inspectDiagramElement(link === 'callers' ? active : id,link,stage);
@@ -193,41 +241,45 @@ function createPane(number) {
   setupDiagramSearch(view,search,matches);
   search.addEventListener('input', () => {
     if (tabs.has(active)) tabs.get(active).query = search.value;
-    updateDiagramSearch(view,search,matches);
   });
   const showFavorite = () => {
     favorite.textContent = favorites.has(active) ? '★' : '☆';
     favorite.setAttribute('aria-pressed',String(favorites.has(active)));
   };
-  function draw() {
-    drawTabs(bar,tabs,active,open,close,stage.id);
-    heading.hidden = find('.diagram-toolbar').hidden = !active;
+  function draw(focus=false) {
+    drawTabs(bar,tabs,active,open,close,stage.id,focus);
+    heading.hidden = !active;
+    if (!active) setDiagramSearchVisible(search,false);
     if (!active) notice.textContent = '';
     refresh.hidden = !!state?.offline && !state.selection?.modelId;
     showFavorite();
   }
   function clearView() {
+    diagramSearches.get(search).cancel();
     inspectors.get(stage).diagramResult = null;
     closeInspector(stage);
     clearTimeout(view.pendingTextClick);
     view.clearLabels();
     view.matches = [];
     view.matchIndex = -1;
-    for (const button of root.querySelectorAll('[data-search-direction]')) button.disabled = true;
+    for (const button of root.querySelectorAll('[data-search-direction]')) {
+      button.disabled = true;
+      button.hidden = true;
+    }
     view.data = view.box = view.initial = null;
     view.svg.replaceChildren();
     view.svg.removeAttribute('viewBox');
   }
   function reset() { ++version; stopLoading(loading); tabs.clear(); active=null; clearView(); draw(); }
   function close(id) {
-    const ids=[...tabs.keys()], i=ids.indexOf(id);
+    const ids=orderedTabs(tabs).map(([id])=>id), i=ids.indexOf(id);
     tabs.delete(id);
     if(id!==active) { draw(); return; }
     const next=tabs.get(ids[i+1] ?? ids[i-1]);
     if(next) open(next.entry); else reset();
   }
   async function open(entry, fresh=false) {
-    if (active===entry.id && view.data && !fresh) return;
+    if (active===entry.id && view.data && !fresh) return true;
     if (tabs.has(active) && view.box) {
       tabs.get(active).box=[...view.box];
       tabs.get(active).inspector=inspectors.get(stage).element;
@@ -249,9 +301,9 @@ function createPane(number) {
         api(`/api/item/${encodeURIComponent(entry.id)}${fresh?'?refresh=1':''}`);
       const result=await tab.request;
       const {detail}=result;
-      if (seq!==version) return;
-      if (!detail.diagram) throw new Error('Pre tento prvok nie je dostupný diagram.');
-      view.render(detail.diagram);
+      if (seq!==version) return false;
+      if (!detail.diagram) throw new Error('No diagram is available for this item.');
+      view.render({...detail.diagram,relations:detail.relations});
       restoreDiagramInspector(tab,result,stage);
       updateDiagramSearch(view,search,matches);
       if (tab.box) {view.box=[...tab.box];view.update();}
@@ -260,8 +312,10 @@ function createPane(number) {
         marker.id=`pane-${number}-${old}`;
         for(const edge of view.svg.querySelectorAll(`[marker-end="url(#${old})"]`)) edge.setAttribute('marker-end',`url(#${marker.id})`);
       }
+      return true;
     } catch(error) {
-      if (seq===version) {tab.request=null; notice.textContent=`Diagram sa nepodarilo načítať: ${error.message}`;}
+      if (seq===version) {tab.request=null; notice.textContent=`Could not load diagram: ${error.message}`;}
+      return false;
     } finally { if(seq===version) { stopLoading(loading); refresh.disabled=false; } }
   }
   find('.pane-name').onclick=()=>inspect(active,tabs.get(active).entry.type==='Object Sequence Diagram'?'callers':'diagram');
@@ -270,9 +324,12 @@ function createPane(number) {
   find('[data-command=in]').onclick=()=>view.zoom(1/1.25);
   find('[data-command=out]').onclick=()=>view.zoom(1.25);
   find('[data-command=fit]').onclick=()=>view.fit();
-  bindDrop(root,tabs,open);
+  const controller = {root,view,tabs,open,close,draw,reset,showFavorite,get activeId() { return active; }};
+  paneControllers.set(root,controller);
+  bindDrop(controller);
+  bindElementMenu(controller);
   draw();
-  return {root,view,reset,showFavorite};
+  return controller;
 }
 function setLayout(count) {
   $('diagram-pair').dataset.count=String(count);
@@ -284,10 +341,7 @@ const settings=$('layout-settings');
 settings.addEventListener('change',event=>{
   setLayout(Number(event.target.value));
   localStorage.setItem('select-reader:pane-count',event.target.value);
-  settings.open=false; settings.querySelector('summary').focus();
 });
-document.addEventListener('pointerdown',event=>{ if (!settings.contains(event.target)) settings.open=false; });
-settings.addEventListener('keydown',event=>{if(event.key==='Escape'){settings.open=false;settings.querySelector('summary').focus();}});
 const savedCount=Number(localStorage.getItem('select-reader:pane-count'));
 setLayout([2,4].includes(savedCount)?savedCount:1);
 function setupSplitDivider(axis) {
@@ -330,10 +384,73 @@ function setupSplitDivider(axis) {
 }
 setupSplitDivider('x');
 setupSplitDivider('y');
-function bindDrop(root,tabs,open) {
+async function moveDiagram(entry, source, destination) {
+  const sourceTab = source?.tabs.get(entry.id);
+  if (source && !sourceTab) throw new Error('The source tab is no longer open.');
+  if (source && source !== destination && !destination.tabs.has(entry.id)) {
+    const tab = {...sourceTab};
+    if (source.activeId === entry.id) {
+      if (source.view.box) tab.box = [...source.view.box];
+      tab.query = source.root.querySelector('.diagram-toolbar input[type=search]').value;
+      tab.inspector = inspectors.get(source.view.container.parentElement).element;
+    }
+    destination.tabs.set(entry.id,tab);
+  }
+  if (!await destination.open(entry)) return;
+  if (source && source !== destination && source.tabs.get(entry.id) === sourceTab) source.close(entry.id);
+  destination.root.querySelector('[role=tab][aria-selected=true]')?.focus();
+}
+
+function bindDrop(destination) {
+  const {root} = destination, bar = root.querySelector('.window-tabs');
+  const ownTab = () => dragEntry?.source===destination && destination.tabs.has(dragEntry.entry.id);
+  const dropOrder = event => {
+    const groups = [...bar.children];
+    let gap = groups.length;
+    for (const [index,group] of groups.entries()) {
+      const box = group.getBoundingClientRect();
+      if (event.clientY<box.top || event.clientY<=box.bottom && event.clientX<box.left+box.width/2) {
+        gap = index;
+        break;
+      }
+      if (event.clientY<=box.bottom) gap = index+1;
+    }
+    return tabDropOrder(destination.tabs,dragEntry.entry.id,gap);
+  };
+  const reorderHover = event => {
+    if (!ownTab()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'move';
+    setDropTarget(null);
+    clearTabDropMarker();
+    const order = dropOrder(event), index = order.findIndex(([id])=>id===dragEntry.entry.id);
+    const markerId = index ? order[index-1][0] : order[1]?.[0] ?? dragEntry.entry.id;
+    tabDropMarker = bar.querySelector(`[data-tab-id="${CSS.escape(markerId)}"]`).closest('.diagram-tab');
+    tabDropMarker.classList.add(index?'tab-drop-after':'tab-drop-before');
+  };
+  bar.addEventListener('dragenter',reorderHover);
+  bar.addEventListener('dragover',reorderHover);
+  bar.addEventListener('dragleave',event=>{
+    if (!bar.contains(event.relatedTarget)) clearTabDropMarker();
+  });
+  bar.addEventListener('drop',handle(event=>{
+    if (!ownTab()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const id = dragEntry.entry.id;
+    try {
+      const order = dropOrder(event);
+      destination.tabs.clear();
+      for (const [key,tab] of order) destination.tabs.set(key,tab);
+      destination.draw();
+      bar.querySelector(`[data-tab-id="${CSS.escape(id)}"]`).focus();
+    } finally { clearDiagramDrag(); }
+  }));
   const hover = e=>{
     if (!dragEntry || dragEntry.source?.root === root) return;
     e.preventDefault();
+    clearTabDropMarker();
     e.dataTransfer.dropEffect=dragEntry.source?'move':'copy';
     setDropTarget(root);
   };
@@ -342,43 +459,348 @@ function bindDrop(root,tabs,open) {
   root.addEventListener('dragleave',e=>{
     if (dropTarget===root && !root.contains(e.relatedTarget)) setDropTarget(null);
   });
-  root.addEventListener('drop',e=>{
+  root.addEventListener('drop',handle(async e=>{
     if (!dragEntry) return;
     e.preventDefault();
     const {entry,source} = dragEntry;
     clearDiagramDrag();
     if (source?.root === root) return;
-    if (source && !tabs.has(entry.id)) {
-      const tab = {...source.tab};
-      if (source.active) {
-        const view = source.root === $('main-pane') ? diagram : extraPanes.find(p=>p.root===source.root).view;
-        if (view.box) tab.box = [...view.box];
-        tab.query = source.root.querySelector('.diagram-toolbar input[type=search]').value;
-        tab.inspector = inspectors.get(view.container.parentElement).element;
-      }
-      tabs.set(entry.id,tab);
-    }
-    open(entry);
-    if (source) {
-      source.close(entry.id);
-      root.querySelector('[role=tab][aria-selected=true]')?.focus();
-    }
-  });
+    await moveDiagram(entry,source,destination);
+  }));
 }
-bindDrop($('main-pane'),diagramTabs,entry=>openDetail(entry.id,entry));
+bindDrop(mainPane);
 function clearDiagramDrag() {
+  dragEntry?.tabElement?.classList.remove('tab-dragging');
+  clearTabDropMarker();
   dragEntry = null;
+  dragPreview?.remove();
+  dragPreview = null;
   setDropTarget(null);
 }
 function dragToCompare(button, entry, source=null) {
   button.draggable = true;
   button.addEventListener('dragstart', event => {
-    dragEntry = {entry,source};
+    clearDiagramDrag();
+    dragEntry = {entry,source,tabElement:source?button.closest('.diagram-tab'):null};
+    dragEntry.tabElement?.classList.add('tab-dragging');
     event.dataTransfer.setData('text/plain',entry.name);
     event.dataTransfer.effectAllowed = source ? 'move' : 'copy';
+    dragPreview = document.createElement('div');
+    dragPreview.className = 'diagram-drag-preview';
+    dragPreview.textContent = entry.name || '(unnamed)';
+    dragPreview.setAttribute('aria-hidden','true');
+    document.body.append(dragPreview);
+    event.dataTransfer.setDragImage(dragPreview,18,18);
   });
   button.addEventListener('dragend',clearDiagramDrag);
 }
+
+function closeContextMenu(restoreFocus=true) {
+  const current = contextMenu;
+  if (!current) return;
+  contextMenu = null;
+  for (const menu of [...current.menu.querySelectorAll('[popover]'),current.menu])
+    if (menu.matches(':popover-open')) menu.hidePopover();
+  current.menu.remove();
+  if (restoreFocus) current.restoreFocus();
+}
+
+function closePaneTabs(pane, keep) {
+  const active = pane.activeId;
+  for (const [id,tab] of pane.tabs)
+    if (id !== active && !keep(id,tab)) pane.tabs.delete(id);
+  if (pane.tabs.has(active) && !keep(active,pane.tabs.get(active))) pane.close(active);
+  else pane.draw();
+  (pane.root.querySelector('[role=tab][aria-selected=true]') ?? pane.root).focus();
+}
+
+function bindDiagramMenu(node, entry, source=null) {
+  node.addEventListener('contextmenu',handle(event=>{
+    event.preventDefault();
+    event.stopPropagation();
+    showDiagramMenu(entry,source,event);
+  }));
+}
+
+function menuActionIcon(name) {
+  const paths = {
+    copy:'M6 6h11v12H6ZM3 14H2V2h11v1',
+    pin:'M7 2h6l-1 5 4 4v2h-5v5l-1 1-1-6H4v-2l4-4Z',
+    unpin:'M7 2h6l-1 5 4 4v2h-5v5M9 13H4v-2l3-3M2 2l16 16',
+    favorite:'m10 2 2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8Z',
+  };
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 20 20');
+  svg.setAttribute('aria-hidden','true');
+  if (name==='favorite-filled') svg.classList.add('context-icon-filled');
+  const path = document.createElementNS('http://www.w3.org/2000/svg','path');
+  path.setAttribute('d',paths[name==='favorite-filled'?'favorite':name]);
+  svg.append(path);
+  return svg;
+}
+
+function splitMenuIcon(count, region) {
+  const svg = settings.querySelector(`input[value="${count}"]`).nextElementSibling.querySelector('svg').cloneNode(true);
+  if (region!==undefined) {
+    const fill = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    const top = count===4 && region>=2 ? 12.8 : 4.8;
+    for (const [key,value] of Object.entries({x:region%2?12.8:2.8,y:top,width:8.4,height:count===2?14.4:6.4,
+      fill:'currentColor','fill-opacity':.4,stroke:'none'})) fill.setAttribute(key,String(value));
+    fill.classList.add('split-region');
+    svg.append(fill);
+  }
+  return svg;
+}
+
+function showDiagramMenu(entry, source, event) {
+  const restoreFocus = () => {
+    const target = source
+      ? source.root.querySelector(`[data-tab-id="${CSS.escape(entry.id)}"]`) ??
+        source.root.querySelector('[role=tab][aria-selected=true]') ?? source.root
+      : $('results').querySelector(`[data-entry-id="${CSS.escape(entry.id)}"]`) ?? $('search');
+    target.focus();
+  };
+  const items = [];
+  if (source) {
+    const tab = source.tabs.get(entry.id);
+    if (!tab) throw new Error('The source tab is no longer open.');
+    items.push({label:tab.pinned?'Unpin tab':'Pin tab',icon:tab.pinned?'unpin':'pin',action:()=>{
+      tab.pinned = !tab.pinned;
+      source.draw();
+    }});
+  }
+  items.push({label:favorites.has(entry.id)?'Remove from favorites':'Add to favorites',
+    icon:favorites.has(entry.id)?'favorite-filled':'favorite',
+    action:()=>toggleFavorite(entry.id)},{separator:true});
+  if (source) items.push(
+    {label:'Close all tabs',action:()=>closePaneTabs(source,()=>false),restoreFocus:false},
+    {label:'Close other tabs',action:()=>closePaneTabs(source,id=>id===entry.id),restoreFocus:false},
+    {label:'Close all except pinned',action:()=>closePaneTabs(source,(_id,tab)=>!!tab.pinned),restoreFocus:false},
+    {separator:true},
+  );
+  for (const [count,labels] of [[2,['Left','Right']],[4,['Top left','Top right','Bottom left','Bottom right']]]) {
+    const label = source ? 'Move tab to' : 'Open in';
+    items.push({label,ariaLabel:`${label} ${count===2?'two':'four'} panes`,layout:count,
+      children:labels.map((label,index)=>({label,layout:count,region:index,restoreFocus:false,action:async()=>{
+        setLayout(count);
+        localStorage.setItem('select-reader:pane-count',String(count));
+        const destination = index===0 ? mainPane : extraPanes[index-1];
+        await moveDiagram(entry,source,destination);
+      }}))});
+  }
+  return openContextMenu(items,event,{label:source?'Tab actions':'Diagram actions',restoreFocus});
+}
+
+function openContextMenu(items, event, {label:menuLabel,restoreFocus,anchorElement=event.currentTarget}) {
+  closeContextMenu(false);
+  const anchor = anchorElement.getBoundingClientRect();
+  const keyboard = !event.clientX && !event.clientY;
+  const point = [keyboard?anchor.left:event.clientX,keyboard?anchor.bottom:event.clientY];
+  const makeMenu = (options,parentButton=null) => {
+    const menu = document.createElement('div');
+    menu.className = 'diagram-context-menu';
+    menu.setAttribute('role','menu');
+    menu.setAttribute('popover','auto');
+    menu.setAttribute('aria-label',parentButton?.getAttribute('aria-label') ?? menuLabel);
+    const submenus = [];
+    const hideSubmenu = child => {
+      if (child.menu.matches(':popover-open')) child.menu.hidePopover();
+      child.button.setAttribute('aria-expanded','false');
+    };
+    const appendItems = options => {
+    const added = [];
+    for (const option of options) {
+      if (option.loading || option.message) {
+        const status = document.createElement('div');
+        status.className = 'context-menu-status';
+        status.setAttribute('role',option.loading?'status':'alert');
+        if (option.loading) {
+          status.setAttribute('aria-label','Loading linked diagrams');
+          const spinner = document.createElement('span');
+          spinner.className = 'spinner';
+          spinner.setAttribute('aria-hidden','true');
+          status.append(spinner);
+        } else status.textContent = option.message;
+        menu.append(status);
+        added.push(status);
+        continue;
+      }
+      if (option.separator) {
+        const separator = document.createElement('div');
+        separator.setAttribute('role','separator');
+        menu.append(separator);
+        added.push(separator);
+        continue;
+      }
+      const button = document.createElement('button'), label = document.createElement('span'), icon = document.createElement('span');
+      button.type = 'button';
+      button.setAttribute('role','menuitem');
+      button.tabIndex = -1;
+      icon.className = 'context-menu-icon';
+      if (option.icon) icon.append(typeof option.icon==='string'?menuActionIcon(option.icon):option.icon);
+      if (option.layout && option.region!==undefined) icon.append(splitMenuIcon(option.layout,option.region));
+      label.className = 'context-menu-label';
+      label.textContent = option.label;
+      button.append(icon,label);
+      if (option.wrap) button.classList.add('context-menu-link');
+      if (option.ariaLabel) button.setAttribute('aria-label',option.ariaLabel);
+      if (option.layout && option.region===undefined) {
+        button.append(splitMenuIcon(option.layout));
+      }
+      menu.append(button);
+      added.push(button);
+      button.addEventListener('focus',()=>{
+        for (const child of submenus) if (child.button!==button) hideSubmenu(child);
+      });
+      if (option.children) {
+        button.setAttribute('aria-haspopup','menu');
+        button.setAttribute('aria-expanded','false');
+        const arrow = document.createElement('span');
+        arrow.className = 'context-menu-arrow';
+        arrow.textContent = '▸';
+        arrow.setAttribute('aria-hidden','true');
+        button.append(arrow);
+        const child = {button,menu:makeMenu(option.children,button).menu};
+        submenus.push(child);
+        menu.append(child.menu);
+        const reveal = focus => {
+          for (const other of submenus) if (other !== child) hideSubmenu(other);
+          if (!child.menu.matches(':popover-open')) child.menu.showPopover();
+          button.setAttribute('aria-expanded','true');
+          const anchor = button.getBoundingClientRect(), box = child.menu.getBoundingClientRect();
+          child.menu.style.left = `${Math.max(8,anchor.right+box.width+4<=innerWidth ? anchor.right-2 : anchor.left-box.width+2)}px`;
+          child.menu.style.top = `${Math.max(8,Math.min(anchor.top,innerHeight-box.height-8))}px`;
+          if (focus) child.menu.querySelector('button').focus();
+        };
+        button.addEventListener('pointerenter',()=>reveal(false));
+        button.addEventListener('click',()=>reveal(true));
+        button.addEventListener('keydown',e=>{
+          if (e.key==='ArrowRight') { e.preventDefault(); e.stopPropagation(); reveal(true); }
+        });
+      } else {
+        button.addEventListener('pointerenter',()=>submenus.forEach(hideSubmenu));
+        button.addEventListener('click',handle(async()=>{
+          closeContextMenu(false);
+          await option.action();
+          if (option.restoreFocus!==false && !contextMenu) restoreFocus();
+        }));
+      }
+    }
+    return added;
+    };
+    appendItems(options);
+    menu.addEventListener('keydown',e=>{
+      if (e.target.closest('[role=menu]')!==menu) return;
+      const buttons = [...menu.querySelectorAll(':scope > button')], index = buttons.indexOf(document.activeElement);
+      const next = {ArrowDown:(index+1)%buttons.length,ArrowUp:(index+buttons.length-1)%buttons.length,Home:0,End:buttons.length-1}[e.key];
+      if (next!==undefined) { e.preventDefault(); buttons[next].focus(); }
+      if (e.key==='ArrowLeft' && parentButton) {
+        e.preventDefault(); e.stopPropagation();
+        menu.hidePopover();
+        parentButton.setAttribute('aria-expanded','false');
+        parentButton.focus();
+      }
+      if (e.key==='Escape') { e.preventDefault(); e.stopPropagation(); closeContextMenu(); }
+      if (e.key==='Tab') closeContextMenu();
+    });
+    menu.addEventListener('toggle',e=>{
+      if (e.target!==menu || e.newState!=='closed') return;
+      if (parentButton) parentButton.setAttribute('aria-expanded','false');
+      else if (contextMenu?.menu===menu) closeContextMenu(false);
+    });
+    return {menu,appendItems};
+  };
+  const {menu,appendItems} = makeMenu(items);
+  const current = {menu,restoreFocus,append:appendItems,position:()=>{
+    const box = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8,Math.min(point[0],innerWidth-box.width-8))}px`;
+    menu.style.top = `${Math.max(8,Math.min(point[1],innerHeight-box.height-8))}px`;
+  }};
+  contextMenu = current;
+  document.body.append(menu);
+  menu.showPopover();
+  current.position();
+  menu.querySelector('button').focus();
+  return current;
+}
+
+function diagramElementText(node) {
+  if (node.dataset.copyText!==undefined) return node.dataset.copyText;
+  const labels = node.matches('text') ? [node] : [...node.querySelectorAll('text')];
+  return labels.map(label=>{
+    const copy = label.cloneNode(true);
+    copy.querySelectorAll('title,desc').forEach(node=>node.remove());
+    return copy.textContent;
+  }).join('\n') || node.getAttribute('aria-label') || '';
+}
+
+async function copyDiagramText(text) {
+  if (!navigator.clipboard?.writeText) throw new Error('Clipboard access is not available in this browser.');
+  await navigator.clipboard.writeText(text);
+}
+
+async function elementDiagramTargets(pane, target, current) {
+  const link = target.dataset.diagramLink;
+  const id = link==='callers' ? pane.activeId : target.dataset.target;
+  const cached = inspectors.get(pane.view.container.parentElement).diagramResult;
+  const result = cached?.entry.id===id ? cached : await api(`/api/item/${encodeURIComponent(id)}`);
+  if (!current()) return [];
+  let related;
+  if (link==='class') related = await relatedClassDiagrams(result.detail.relations,current);
+  else if (link==='callers') related = await diagramLinks(result);
+  else related = result.detail.relations.map(relation=>relation.item);
+  const targets = new Map(related.filter(item=>item.id!==pane.activeId &&
+    ['_Ent2_ClassDiagram','_Ent2_ObjectSequenceDiagram'].includes(item.nativeClass)).map(item=>[item.id,{
+      ...item,type:item.nativeClass==='_Ent2_ClassDiagram'?'Class Diagram':'Object Sequence Diagram',
+    }]));
+  return [...targets.values()].sort((a,b)=>a.name.localeCompare(b.name,'en'));
+}
+
+function bindElementMenu(pane) {
+  pane.view.container.addEventListener('contextmenu',handle(async event=>{
+    const node = event.target.closest('[data-copy-text]') ?? event.target.closest('.symbol') ??
+      event.target.closest('[data-target],text');
+    if (!node || !pane.view.container.contains(node)) return;
+    const text = diagramElementText(node);
+    if (!text) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const restoreFocus = () => {
+      (node.isConnected ? node.closest('[tabindex]') ?? pane.view.container : pane.root).focus();
+    };
+    const items = [{label:'Copy',icon:'copy',action:()=>copyDiagramText(text)}];
+    if (node.dataset.attributeName!==undefined)
+      items.push({label:'Copy attribute name',icon:'copy',action:()=>copyDiagramText(node.dataset.attributeName)});
+    const session = openContextMenu(items,event,{label:'Diagram element actions',restoreFocus,anchorElement:node});
+    const target = node.closest('[data-target]');
+    if (pane.view.data?.uml?.kind!=='sequence' || !target?.dataset.diagramLink) return;
+    const id = pane.activeId, data = pane.view.data;
+    const current = () => contextMenu===session && session.menu.matches(':popover-open') &&
+      pane.activeId===id && pane.view.data===data;
+    const [loading] = session.append([{loading:true}]);
+    session.position();
+    try {
+      const targets = await elementDiagramTargets(pane,target,current);
+      if (!current()) return;
+      loading.remove();
+      session.append(targets.map(entry=>({label:entry.name,icon:diagramTypeIcon(entry.type),wrap:true,restoreFocus:false,
+        ariaLabel:`Open ${entry.type}: ${entry.name}`,action:async()=>{
+          if (await pane.open(entry)) pane.root.querySelector('[role=tab][aria-selected=true]')?.focus();
+        }})));
+      session.position();
+    } catch (error) {
+      if (!current()) return;
+      loading.remove();
+      session.append([{message:`Could not load linked diagrams: ${error.message}`}]);
+      session.position();
+    }
+  }));
+}
+document.addEventListener('contextmenu',event=>{
+  event.preventDefault();
+  if (!contextMenu?.menu.contains(event.target)) closeContextMenu(false);
+});
+window.addEventListener('resize',()=>closeContextMenu(false));
 
 async function api(url, data) {
   const response = await fetch(url, data === undefined ? undefined : {
@@ -402,14 +824,18 @@ function handle(action, target = 'error') {
 }
 
 function formatTime(value) {
-  return value ? new Date(value).toLocaleString('sk-SK') : '';
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) throw new Error('Invalid timestamp.');
+  const time = date.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+  return `${date.getDate()}.${date.getMonth()+1}.${date.getFullYear()}, ${time}`;
 }
 
 function favoriteKey() { return `select-reader:favorites:${JSON.stringify(state?.selection)}`; }
 function loadFavorites() {
   const stored = localStorage.getItem(favoriteKey());
   const values = stored ? JSON.parse(stored) : [];
-  if (!Array.isArray(values)) throw new Error('Lokálny zoznam obľúbených má neplatný formát.');
+  if (!Array.isArray(values)) throw new Error('The local favorites list has an invalid format.');
   favorites = new Set(values);
 }
 
@@ -439,6 +865,7 @@ async function poll() {
     const modelChanged = JSON.stringify(state?.selection) !== JSON.stringify(next.selection) || state?.offline !== next.offline;
     state = next;
     if (modelChanged) {
+      closeContextMenu(false);
       linksGeneration++;
       inspectors.get(mainStage).diagramResult = null;
       diagramTrail.length = 0;
@@ -454,6 +881,7 @@ async function poll() {
       renderDiagramTabs();
       detailSequence++;
       $('detail').hidden = true;
+      setDiagramSearchVisible($('diagram-search'),false);
     }
     const previousType = activeCatalogType();
     renderState();
@@ -466,18 +894,17 @@ function renderState() {
   const selection = state.selection, status = state.status;
   const indexing = !!selection && !state.offline && status.phase === 'loading';
   $('catalog-loading').hidden = !indexing;
-  if (indexing) setText('catalog-progress', `Načítavam katalóg${status.current ? ` · ${status.current}` : '…'}`);
+  if (indexing) setText('catalog-progress', `Loading catalog${status.current ? ` · ${status.current}` : '…'}`);
   $('retry-index').hidden = !selection || state.offline || !['partial','error'].includes(status.phase);
   $('retry-missing').hidden = !(state.missingTypeCount > 0);
-  if (state.missingTypeCount) setText('retry-missing', `Dočítať chýbajúce typy (${state.missingTypeCount})`);
+  if (state.missingTypeCount) setText('retry-missing', `Load missing types (${state.missingTypeCount})`);
   renderExport(state.markdownExport ?? {phase:'idle'});
-  setText('model-name', selection?.model ?? 'Žiadny otvorený model');
-  setText('model-location', selection ? `${selection.server} / ${selection.repository}` : 'Pripoj server alebo otvor lokálnu kópiu');
-  setText('snapshot', selection ? `${state.offline ? 'Lokálna kópia · ' : ''}${state.catalogComplete ? 'Úplný katalóg' : 'Čiastočný katalóg'} · ${state.count.toLocaleString('sk')} objektov${state.updatedAt ? ` · kópia ${formatTime(state.updatedAt)}` : ''}` : '');
+  setText('model-name', selection?.model ?? 'No model open');
+  setText('model-location', selection ? `${selection.server} / ${selection.repository} / ` : '');
+  setText('snapshot', selection ? `${state.offline ? 'Local copy · ' : ''}${state.catalogComplete ? 'Complete catalog' : 'Partial catalog'} · ${state.count.toLocaleString('en-US')} objects${state.updatedAt ? ` · saved ${formatTime(state.updatedAt)}` : ''}` : '');
   if (status.error && status.phase !== 'partial') showError(new Error(status.error));
   $('search-scope-note').hidden = !selection || state.catalogComplete;
   $('search-scope-note').title = status.phase === 'partial' ? status.error : state.searchScope;
-  setText('coverage', selection ? `${state.searchScope} ${state.catalogComplete ? '' : 'Katalóg nie je úplný.'} ${state.missingTypeCount ? 'Chýbajúce typy sa automaticky dočítajú o 5 sekúnd.' : ''} ${state.detailCount} uložených detailov.` : 'Vyber model zo servera alebo otvor lokálnu kópiu.');
   let diagrams = 0, dictionary = 0;
   for (const [type, count] of Object.entries(state.types)) {
     if (/\bdiagram\b/i.test(type)) diagrams += count; else dictionary += count;
@@ -506,7 +933,7 @@ function updateExportClock() {
   const {job, toolbarLabel, status} = exportClock;
   const clock = formatElapsed(job.elapsedMs + (job.active ? Math.max(0, Date.now()-job.startedAt) : 0));
   setText('export-md', `${toolbarLabel} · ${clock}`);
-  setText('export-status', `${status} · Čas exportu: ${clock}`);
+  setText('export-status', `${status} · Export time: ${clock}`);
 }
 setInterval(() => {
   updateExportClock();
@@ -522,21 +949,34 @@ function renderExport(job) {
     $('export-default').hidden = !$('export-folder').value || !!job.active || pickingExportFolder;
     $('export-stop').hidden = !job.active;
     $('export-resume').hidden = !canExport || !job.run || !['failed','cancelled'].includes(job.phase);
-    const phases = {index:'Indexovanie',read:'Čítanie diagramov',references:'Referencie',write:'Zápis stránok',retry:'Čakám na automatický pokus'};
+    const phases = {index:'Indexing',read:'Reading diagrams',references:'References',write:'Writing pages',retry:'Waiting for automatic retry'};
     const toolbarLabel = job.active ? `Export: ${phases[job.phase]}${job.total ? ` · ${job.done}/${job.total}` : '…'}`
-      : ({complete:'Export: hotovo',failed:'Export: chyba',cancelled:'Export: zastavený'})[job.phase] ?? 'Export modelu do .md';
+      : ({complete:'Export: complete',failed:'Export: failed',cancelled:'Export: stopped'})[job.phase] ?? 'Export model to .md';
     $('export-md').dataset.phase = job.phase;
-    const status = job.phase === 'retry' ? `Export sa skúsi znova po 10 sekundách · ${job.current ?? ''}: ${job.error}`
+    const status = job.phase === 'retry' ? `Export will retry in 10 seconds · ${job.current ?? ''}: ${job.error}`
       : job.active ? `${phases[job.phase]} · ${job.done ?? 0}/${job.total || '…'}`
-      : job.phase === 'complete' ? `Hotovo: ${job.count} diagramov. Otvor ${job.path}\\index.md`
-      : job.phase === 'failed' ? `Export sa nedokončil (${job.current || 'index'}): ${job.error}`
-      : job.phase === 'cancelled' ? 'Export bol zastavený.' : `Model: ${state?.selection?.model ?? '—'}`;
+      : job.phase === 'complete' ? `Complete: ${job.count} diagrams. Open ${job.path}\\index.md`
+      : job.phase === 'failed' ? `Export did not finish (${job.current || 'index'}): ${job.error}`
+      : job.phase === 'cancelled' ? 'Export was stopped.' : '';
     exportClock = Number.isFinite(job.elapsedMs) ? {job,toolbarLabel,status} : null;
     if (exportClock) updateExportClock();
     else { setText('export-md',toolbarLabel); setText('export-status',status); }
     $('export-md').title = status;
   }
   $('export-md').addEventListener('click', () => $('export-dialog').showModal());
+  $('app-version').addEventListener('click',handle(async event=>{
+    event.preventDefault();
+    $('changelog-dialog').showModal();
+    $('changelog-content').replaceChildren();
+    $('changelog-status').textContent = 'Loading changelog…';
+    try {
+      const {markdown} = await api('/api/changelog');
+      renderChangelog($('changelog-content'),markdown);
+    } finally {
+      $('changelog-status').textContent = '';
+    }
+  },'changelog-error'));
+  $('changelog-close').addEventListener('click',()=>$('changelog-dialog').close());
   $('export-close').addEventListener('click', () => $('export-dialog').close());
   $('export-open-folder').addEventListener('click',handle(async () => {
     await api('/api/export/open-folder',{folder:$('export-folder').value});
@@ -573,8 +1013,8 @@ function activeCatalogType() {
 }
 
 function renderCatalogControls(diagrams, dictionary) {
-  setText('diagrams-count', diagrams.toLocaleString('sk'));
-  setText('dictionary-count', dictionary.toLocaleString('sk'));
+  setText('diagrams-count', diagrams.toLocaleString('en-US'));
+  setText('dictionary-count', dictionary.toLocaleString('en-US'));
   document.querySelectorAll('[data-kind]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.kind === kind)));
   const group = $('diagram-types');
   group.hidden = kind !== 'diagrams';
@@ -584,7 +1024,7 @@ function renderCatalogControls(diagrams, dictionary) {
   if (kind === 'relationships') return;
   if (kind === 'diagrams') {
     const types = Object.entries(state.types).filter(([type]) => /\bdiagram\b/i.test(type))
-      .sort(([a],[b]) => diagramRank(a) - diagramRank(b) || a.localeCompare(b, 'sk'));
+      .sort(([a],[b]) => diagramRank(a) - diagramRank(b) || a.localeCompare(b, 'en'));
     if (types.length) types.push(['*', diagrams]);
     const selected = types.some(([type]) => type === preferredType) ? preferredType : types[0]?.[0];
     const key = JSON.stringify(types);
@@ -593,10 +1033,15 @@ function renderCatalogControls(diagrams, dictionary) {
         const button = document.createElement('button'), badge = document.createElement('small');
         button.type = 'button';
         button.value = type;
-        button.title = type === '*' ? 'Všetky typy diagramov' : type;
-        button.textContent = (type === '*' ? 'Všetky' : type.replace(/^Object Sequence Diagram$/, 'Sequence').replace(/ Diagram$/, '')) + ' ';
-        badge.textContent = count.toLocaleString('sk');
+        button.title = type === '*' ? 'All diagram types' : type;
+        button.textContent = (type === '*' ? 'All' : type.replace(/^Object Sequence Diagram$/, 'Sequence').replace(/ Diagram$/, '')) + ' ';
+        badge.textContent = count.toLocaleString('en-US');
         button.append(badge);
+        const icon = diagramTypeIcon(type);
+        if (icon) {
+          icon.setAttribute('aria-hidden','true');
+          button.prepend(icon);
+        }
         return button;
       }));
       group.dataset.key = key;
@@ -625,12 +1070,12 @@ async function runSearch() {
       const result = await api(`/api/search?${params}`);
       if (sequence !== searchSequence) return;
       items = result.items;
-      $('result-count').textContent = `${result.total.toLocaleString('sk')} výsledkov`;
+      $('result-count').textContent = `${result.total.toLocaleString('en-US')} results`;
       $('search-time').textContent = `${Math.round(performance.now() - started)} ms`;
       renderResults();
       return;
     }
-    $('result-count').textContent = state?.selection ? 'Strom modelu' : 'Vyber model';
+    $('result-count').textContent = state?.selection ? 'Model tree' : 'Choose a model';
     $('search-time').textContent = '';
     renderResults();
     if (!state?.selection) return;
@@ -643,7 +1088,7 @@ async function runSearch() {
   const result = type ? await api(`/api/search?${params}`) : { total: 0, items: [] };
   if (sequence !== searchSequence) return;
   items = result.items;
-  $('result-count').textContent = state?.selection ? `${result.total.toLocaleString('sk')} výsledkov` : 'Vyber model';
+  $('result-count').textContent = state?.selection ? `${result.total.toLocaleString('en-US')} results` : 'Choose a model';
   $('search-time').textContent = state?.selection ? `${Math.round(performance.now() - started)} ms` : '';
   renderResults();
 }
@@ -662,10 +1107,11 @@ function renderResults() {
   for (const entry of visible) {
     const button = document.createElement('button');
     button.className = 'result';
+    button.dataset.entryId = entry.id;
     button.setAttribute('aria-current', String(entry.id === selectedId));
     const name = document.createElement('span');
     name.className = 'result-text';
-    name.textContent = `${favorites.has(entry.id) ? '★ ' : ''}${entry.name || '(bez názvu)'}`;
+    name.textContent = `${favorites.has(entry.id) ? '★ ' : ''}${entry.name || '(unnamed)'}`;
     const mark = diagramTypeIcon(entry.type);
     if (mark) {
       mark.setAttribute('aria-hidden', 'true');
@@ -675,14 +1121,17 @@ function renderResults() {
     button.setAttribute('aria-label', `${name.textContent}, ${entry.type}`);
     button.title = entry.path;
     button.addEventListener('click', () => openDetail(entry.id, entry));
-    if (/\bdiagram$/i.test(entry.type)) dragToCompare(button,entry);
+    if (/\bdiagram$/i.test(entry.type)) {
+      dragToCompare(button,entry);
+      bindDiagramMenu(button,entry);
+    }
     fragment.append(button);
   }
   if (!visible.length) {
     const empty = document.createElement('p');
     empty.className = 'empty-list';
-    empty.textContent = favoriteOnly ? 'V zobrazených výsledkoch nie sú obľúbené.'
-      : state?.selection ? 'Žiadne výsledky v uloženej kópii.' : 'Vyber lokálnu kópiu v dialógu alebo načítaj zoznam repozitárov.';
+    empty.textContent = favoriteOnly ? 'No favorites in the current results.'
+      : state?.selection ? 'No results in the saved copy.' : 'Choose a local copy in the dialog or load the repository list.';
     fragment.append(empty);
   }
   $('results').replaceChildren(fragment);
@@ -698,7 +1147,7 @@ async function loadRelationshipRoot() {
   if (!relationshipRootPromise) {
     relationshipRootPromise = (async () => {
       const { items: models } = await api('/api/search?type=Model');
-      if (models.length !== 1) throw new Error('Koreň modelu Relationships sa nepodarilo jednoznačne nájsť.');
+      if (models.length !== 1) throw new Error('Could not uniquely identify the Relationships model root.');
       const result = await api(`/api/item/${encodeURIComponent(models[0].id)}`);
       relationshipRoot = result;
       return result;
@@ -712,7 +1161,7 @@ function relationshipObjectButton(entry, onClick) {
   const button = document.createElement('button');
   button.className = 'relationship-object';
   button.type = 'button';
-  button.textContent = entry.name || '(bez názvu)';
+  button.textContent = entry.name || '(unnamed)';
   button.title = `${entry.type} · ${entry.path}`;
   if (onClick) button.addEventListener('click', onClick);
   return button;
@@ -748,9 +1197,8 @@ function relationshipNode(entry, ancestors) {
   toggle.className = isDiagram ? 'relationship-toggle-placeholder' : 'relationship-toggle';
   if (!isDiagram) {
     toggle.type = 'button';
-    toggle.textContent = '›';
-    toggle.title = 'Zobraziť podstrom a prepojenia';
-    toggle.setAttribute('aria-label', `Rozbaliť ${entry.name}`);
+    toggle.title = 'Show subtree and relationships';
+    toggle.setAttribute('aria-label', `Expand ${entry.name}`);
     toggle.setAttribute('aria-expanded', 'false');
   } else {
     toggle.setAttribute('aria-hidden', 'true');
@@ -765,7 +1213,6 @@ function relationshipNode(entry, ancestors) {
   const setExpanded = async expanded => {
     if (!expanded) {
       children.hidden = true;
-      toggle.textContent = '›';
       toggle.setAttribute('aria-expanded', 'false');
       return;
     }
@@ -787,7 +1234,7 @@ function relationshipNode(entry, ancestors) {
         if (!fragment.childNodes.length) {
           const empty = document.createElement('span');
           empty.className = 'relationship-empty';
-          empty.textContent = 'Bez ďalších položiek';
+          empty.textContent = 'No further items';
           fragment.append(empty);
         }
         children.replaceChildren(fragment);
@@ -796,7 +1243,6 @@ function relationshipNode(entry, ancestors) {
       await loading;
     }
     children.hidden = false;
-    toggle.textContent = '⌄';
     toggle.setAttribute('aria-expanded', 'true');
   };
   if (isDiagram) {
@@ -821,7 +1267,7 @@ function renderRelationshipTree() {
     if (!selected?.items.length) {
       const empty = document.createElement('p');
       empty.className = 'empty-list';
-      empty.textContent = 'V strome sa nenašli žiadne položky.';
+      empty.textContent = 'No items found in the tree.';
       tree.append(empty);
     }
     $('results').replaceChildren(tree);
@@ -832,7 +1278,7 @@ function renderRelationshipTree() {
     $('relationship-categories').replaceChildren();
     const loading = document.createElement('p');
     loading.className = 'empty-list';
-    loading.textContent = state?.selection ? 'Načítavam strom Relationships…' : 'Vyber model';
+    loading.textContent = state?.selection ? 'Loading Relationships tree…' : 'Choose a model';
     tree.append(loading);
     $('results').replaceChildren(tree);
     return;
@@ -842,7 +1288,7 @@ function renderRelationshipTree() {
   if (!selected?.items.length) {
     const empty = document.createElement('p');
     empty.className = 'empty-list';
-    empty.textContent = 'V tejto oblasti nie sú žiadne položky.';
+    empty.textContent = 'No items in this area.';
     tree.append(empty);
   }
   $('results').replaceChildren(tree);
@@ -857,7 +1303,7 @@ async function relatedClassDiagrams(relations,current) {
     for (const r of detail.relations)
       if (r.role==='_Ent2_Symbol_To_Diagram' && r.item.nativeClass==='_Ent2_ClassDiagram') targets.set(r.item.id,r.item);
   }
-  return [...targets.values()].sort((a,b)=>a.name.localeCompare(b.name,'sk'));
+  return [...targets.values()].sort((a,b)=>a.name.localeCompare(b.name,'en'));
 }
 
 $('diagram-back').addEventListener('click', () => {
@@ -879,27 +1325,45 @@ function renderDiagramTabs(focus = false) {
 function drawTabs(bar,diagramTabs,selectedId,open,closeTab,controls,focus=false) {
   bar.hidden = !diagramTabs.size;
   bar.replaceChildren();
-  for (const [id, tab] of diagramTabs) {
+  const pane = paneControllers.get(bar.closest('.window-pane'));
+  const ordered = orderedTabs(diagramTabs);
+  for (const [id, tab] of ordered) {
     const group = document.createElement('span'), button = document.createElement('button'), close = document.createElement('button');
     group.className = 'diagram-tab';
+    group.classList.toggle('pinned',!!tab.pinned);
+    button.dataset.tabId = id;
     button.setAttribute('role','tab');
     button.setAttribute('aria-controls',controls);
     button.setAttribute('aria-selected',String(id === selectedId));
     button.tabIndex = id === selectedId || (!diagramTabs.has(selectedId) && !bar.childElementCount) ? 0 : -1;
     button.title = button.textContent = tab.entry.name;
+    const icon = diagramTypeIcon(tab.entry.type);
+    if (icon) {
+      icon.setAttribute('aria-hidden','true');
+      button.prepend(icon);
+    }
+    if (tab.pinned) {
+      const pin = document.createElement('span');
+      pin.className = 'tab-pin';
+      pin.setAttribute('aria-hidden','true');
+      pin.append(menuActionIcon('pin'));
+      button.prepend(pin);
+      button.setAttribute('aria-label',`Pinned: ${tab.entry.name}`);
+    }
     const activate = () => {
       if (id !== selectedId) open(tab.entry);
       bar.querySelector('[aria-selected=true]')?.focus();
     };
     button.addEventListener('click', activate);
-    dragToCompare(button,tab.entry,{tab,active:id===selectedId,root:bar.closest('.window-pane'),close:closeTab});
+    dragToCompare(button,tab.entry,pane);
+    bindDiagramMenu(group,tab.entry,pane);
     close.textContent = '×';
-    close.setAttribute('aria-label',`Zavrieť kartu: ${tab.entry.name}`);
-    close.title = 'Zavrieť kartu';
+    close.setAttribute('aria-label',`Close tab: ${tab.entry.name}`);
+    close.title = 'Close tab';
     close.addEventListener('click', () => closeTab(id));
     group.addEventListener('auxclick', e => { if (e.button === 1) { e.preventDefault(); closeTab(id); } });
     button.addEventListener('keydown', e => {
-      const ids = [...diagramTabs.keys()], i = ids.indexOf(id);
+      const ids = ordered.map(([id])=>id), i = ids.indexOf(id);
       if (e.key === 'Delete') { e.preventDefault(); closeTab(id); return; }
       const next = {ArrowLeft:(i+ids.length-1)%ids.length,ArrowRight:(i+1)%ids.length,Home:0,End:ids.length-1}[e.key];
       if (next === undefined) return;
@@ -915,7 +1379,7 @@ function drawTabs(bar,diagramTabs,selectedId,open,closeTab,controls,focus=false)
 }
 
 function closeDiagramTab(id) {
-  const ids = [...diagramTabs.keys()], i = ids.indexOf(id);
+  const ids = orderedTabs(diagramTabs).map(([id])=>id), i = ids.indexOf(id);
   diagramTabs.delete(id);
   if (id !== selectedId) { renderDiagramTabs(true); return; }
   const next = ids[i+1] ?? ids[i-1];
@@ -926,14 +1390,16 @@ function closeDiagramTab(id) {
   diagramTrail.length = 0;
   closeInspector();
   $('detail').hidden = true;
+  setDiagramSearchVisible($('diagram-search'),false);
   renderDiagramTabs();
   renderResults();
-  ($('catalog').classList.contains('collapsed') ? $('catalog-toggle') : $('search')).focus();
+  ($('catalog').classList.contains('collapsed') ? $('catalog') : $('search')).focus();
 }
 
 async function openDetail(id, entry = null, linked = false, refresh = false, relationsOpen = false) {
   const old = diagramTabs.get(selectedId);
-  if (old && selectedId === id && !refresh && old.loaded) return;
+  if (old && selectedId === id && !refresh && old.loaded) return true;
+  diagramSearches.get($('diagram-search')).cancel();
   inspectors.get(mainStage).diagramResult = null;
   if (old?.loaded && !$('diagram-panel').hidden) {
     old.box = diagram.box ? [...diagram.box] : null;
@@ -946,7 +1412,7 @@ async function openDetail(id, entry = null, linked = false, refresh = false, rel
   $('diagram-links').hidden = true;
   const sequence = ++detailSequence;
   selectedId = id;
-  selectedEntry = entry ?? diagramTabs.get(id)?.entry ?? items.find(item => item.id === id) ?? { id, name: 'Načítavanie…', type: 'Objekt', path: '' };
+  selectedEntry = entry ?? diagramTabs.get(id)?.entry ?? items.find(item => item.id === id) ?? { id, name: 'Loading…', type: 'Object', path: '' };
   let tab = diagramTabs.get(id);
   if (!tab && /\bdiagram$/i.test(selectedEntry.type)) {
     tab = {entry:selectedEntry};
@@ -954,14 +1420,14 @@ async function openDetail(id, entry = null, linked = false, refresh = false, rel
   }
   renderDiagramTabs();
   $('detail').hidden = false;
-  startLoading($('detail-loading'), tab ? 'Načítavam diagram…' : 'Načítavam detail…');
+  startLoading($('detail-loading'), tab ? 'Loading diagram…' : 'Loading details…');
   $('detail-error').hidden = true;
   $('detail-warnings').hidden = true;
   $('attributes-panel').replaceChildren();
   $('relations-panel').replaceChildren();
   $('diagram').replaceChildren(diagram.svg);
   diagram.svg.replaceChildren();
-  $('detail-name').textContent = selectedEntry.name || '(bez názvu)';
+  $('detail-name').textContent = selectedEntry.name || '(unnamed)';
   setDetailType(selectedEntry.type);
   $('refresh-diagram').disabled = true;
   $('detail-path').textContent = selectedEntry.path;
@@ -982,9 +1448,9 @@ async function openDetail(id, entry = null, linked = false, refresh = false, rel
       }
     }
     const result = await request;
-    if (sequence !== detailSequence) return;
+    if (sequence !== detailSequence) return false;
     selectedEntry = result.entry;
-    $('detail-name').textContent = result.entry.name || '(bez názvu)';
+    $('detail-name').textContent = result.entry.name || '(unnamed)';
     setDetailType(result.entry.type);
     $('detail-path').textContent = result.entry.path;
     const detail = result.detail;
@@ -994,43 +1460,29 @@ async function openDetail(id, entry = null, linked = false, refresh = false, rel
       renderDiagramTabs();
     }
     if (tab) { tab.entry = result.entry; tab.loaded = true; }
-    $('detail-source').textContent = `${detail.cached ? 'Z lokálnej kópie' : `Priamo zo servera · ${detail.sourceMs} ms`} · načítané ${formatTime(detail.loadedAt)}`;
+    $('detail-source').textContent = `${detail.cached ? 'From local copy' : `Directly from server · ${detail.sourceMs} ms`} · loaded ${formatTime(detail.loadedAt)}`;
     if (!detail.diagram) {
       $('attributes-panel').hidden = $('object-relations').hidden = false;
       renderAttributes(detail.attributes);
       renderRelations(detail.relations);
     }
-    const warnings = (detail.warnings ?? []).filter(message =>
-      !message.endsWith(': príloha nie je textový dokument; jej bajty sa nevykresľujú ako text.'));
-    if (state.offline && ['Class Diagram', 'Object Sequence Diagram'].includes(result.entry.type) && !detail.diagram?.uml)
-      warnings.unshift(`Táto kópia ešte neobsahuje UML význam tried a správ. ${state.selection?.modelId ? 'Použi Obnoviť pre nové načítanie.' : 'Otvor model online pre nové načítanie.'}`);
-    if (detail.textOnly) warnings.unshift('Táto offline kópia obsahuje len textové vlastnosti. Pre nové načítanie otvor model online.');
-    if (warnings.length) {
-      const details = document.createElement('details'), summary = document.createElement('summary');
-      summary.textContent = `Upozornenia a obmedzenia (${warnings.length})`;
-      details.append(summary);
-      for (const warning of warnings) {
-        const paragraph = document.createElement('p');
-        paragraph.textContent = warning;
-        details.append(paragraph);
-      }
-      $('detail-warnings').replaceChildren(details);
-      $('detail-warnings').hidden = false;
-    }
+    if (!detail.diagram) renderDetailWarnings(result, $('detail-warnings'));
     if (detail.diagram) {
       $('diagram-panel').hidden = false;
       const heading = $('detail-name');
       heading.tabIndex = 0;
       heading.setAttribute('role','button');
-      heading.title = 'Zobraziť detail diagramu';
-      diagram.render(detail.diagram);
+      heading.title = 'Show diagram details';
+      diagram.render({...detail.diagram,relations:detail.relations});
       if (tab?.box) { diagram.box = [...tab.box]; diagram.update(); }
       $('diagram-search').value = tab?.query ?? '';
       $('diagram-search').dispatchEvent(new Event('input'));
       restoreDiagramInspector(tab,result,mainStage);
     }
+    return true;
   } catch (error) {
     if (sequence === detailSequence) showError(error, 'detail-error');
+    return false;
   } finally {
     if (sequence === detailSequence) {
       stopLoading($('detail-loading'));
@@ -1039,11 +1491,33 @@ async function openDetail(id, entry = null, linked = false, refresh = false, rel
   }
 }
 
+const diagramIcons = new Map([
+  ['Object Sequence Diagram',['sequence','M2 5h16m-4-3 4 3-4 3M18 15H2m4-3-4 3 4 3']],
+  ['Class Diagram',['class','M3 2h14v16H3ZM3 7h14M3 12h14']],
+  ['Use Case Diagram',['use-case','M18 10a8 5 0 1 1-16 0 8 5 0 1 1 16 0Z']],
+  ['BPMN Diagram',['bpmn','m10 2 8 8-8 8-8-8ZM6 10h8M10 6v8']],
+  ['BMM Diagram',['bmm','M15 10a5 5 0 1 1-5-5M18 10a8 8 0 1 1-8-8M10 10l8-8m-4 0h4v4']],
+  ['Activity Diagram',['activity','m10 2 4 4-4 4-4-4ZM10 10v3M4 13h12M4 13v5M16 13v5']],
+  ['State Diagram',['state','M6 4h8a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3ZM3 9h14']],
+  ['Entity Relationships Diagram',['entity','M1 7h5v6H1ZM14 7h5v6h-5ZM6 10l4-3 4 3-4 3Z']],
+  ['Table Relationships Diagram',['table','M1 2h7v7H1ZM12 11h7v7h-7ZM1 5h7M12 14h7M8 6h3v8h1']],
+  ['General Graphics Diagram',['graphics','M2 2h7v7H2ZM18 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM10 11l6 7H4Z']],
+  ['Text Diagram',['text-diagram','M4 2h9l3 3v13H4ZM12 2v4h4M7 9h6M7 12h6M7 15h4']],
+  ['Process Hierarchy Diagram',['hierarchy','M7 2h6v4H7ZM2 14h6v4H2ZM12 14h6v4h-6ZM10 6v4M5 14v-4h10v4']],
+  ['Process Thread Diagram',['thread','M1 6h5v8H1ZM8 6h5v8H8ZM15 6h4v8h-4ZM6 10h2M13 10h2']],
+  ['Object Collaboration Diagram',['collaboration','M8 1h4v4H8ZM1 14h4v4H1ZM15 14h4v4h-4ZM9 5l-5 9M11 5l5 9M5 16h10']],
+]);
 function diagramTypeIcon(type) {
-  if (type !== 'Class Diagram' && type !== 'Object Sequence Diagram') return null;
-  const icon = document.createElement('span'), cld = type === 'Class Diagram';
-  icon.className = cld ? 'result-class' : 'result-sequence';
-  icon.textContent = cld ? '▤' : '⇄';
+  if (!/\bdiagram$/i.test(type)) return null;
+  const [kind,path] = diagramIcons.get(type) ?? ['generic','M3 3h14v14H3ZM7 7h6v6H7Z'];
+  const icon = document.createElement('span'), svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  icon.className = `diagram-type-icon result-${kind}`;
+  svg.setAttribute('viewBox','0 0 20 20');
+  svg.setAttribute('aria-hidden','true');
+  const shape = document.createElementNS('http://www.w3.org/2000/svg','path');
+  shape.setAttribute('d',path);
+  svg.append(shape);
+  icon.append(svg);
   return icon;
 }
 function renderTypeLabel(label,type) {
@@ -1073,6 +1547,26 @@ $('detail-name').addEventListener('keydown', event=>{
   }
 });
 
+function setInspectorCollapsed(stage, collapsed, remember=false) {
+  const inspector = inspectors.get(stage), aside = inspector.aside;
+  const toggle = aside.querySelector('.close-inspector');
+  aside.classList.toggle('collapsed',collapsed);
+  aside.setAttribute('aria-label',collapsed ? 'Expand diagram element details' : 'Diagram element details');
+  toggle.setAttribute('aria-expanded',String(!collapsed));
+  if (collapsed) {
+    aside.setAttribute('role','button');
+    aside.setAttribute('aria-expanded','false');
+    aside.tabIndex = 0;
+    aside.title = 'Expand diagram element details';
+  } else {
+    for (const name of ['role','aria-expanded','tabindex','title']) aside.removeAttribute(name);
+  }
+  if (remember) {
+    localStorage.setItem(inspector.visibilityKey,collapsed ? 'closed' : 'open');
+    (collapsed ? aside : toggle).focus();
+  }
+}
+
 function closeInspector(stage=mainStage) {
   const inspector = inspectors.get(stage);
   inspector.sequence++;
@@ -1080,20 +1574,39 @@ function closeInspector(stage=mainStage) {
   inspector.aside.hidden = true;
 }
 
+function renderDetailWarnings({entry,detail}, container) {
+  const warnings = (detail.warnings ?? []).filter(message =>
+    !message.endsWith(': the attachment is not a text document; its bytes are not rendered as text.') &&
+    !message.endsWith(': príloha nie je textový dokument; jej bajty sa nevykresľujú ako text.'));
+  if (state.offline && ['Class Diagram', 'Object Sequence Diagram'].includes(entry.type) && !detail.diagram?.uml)
+    warnings.unshift(`This copy does not yet include UML semantics for classes and messages. ${state.selection?.modelId ? 'Use Refresh to reload it.' : 'Open the model online to reload it.'}`);
+  if (detail.textOnly) warnings.unshift('This offline copy only contains text properties. Open the model online to reload it.');
+  container.replaceChildren();
+  container.hidden = !warnings.length;
+  if (!warnings.length) return;
+  const details = document.createElement('details'), summary = document.createElement('summary');
+  summary.textContent = `Warnings and limitations (${warnings.length})`;
+  details.append(summary);
+  for (const warning of warnings) {
+    const paragraph = document.createElement('p');
+    paragraph.textContent = warning;
+    details.append(paragraph);
+  }
+  container.append(details);
+}
+
 function restoreDiagramInspector(tab, result, stage) {
   const {entry} = result;
   inspectors.get(stage).diagramResult = result;
+  renderDetailWarnings(result, inspectors.get(stage).warnings);
   if (entry.type === 'Object Sequence Diagram') diagramLinks(result);
-  if (tab.inspector === undefined && localStorage.getItem(inspectors.get(stage).visibilityKey)==='closed') return;
-  const target = tab.inspector === undefined
-    ? {id:entry.id, link:entry.type === 'Object Sequence Diagram' ? 'callers' : 'diagram'}
-    : tab.inspector;
-  if (target) inspectDiagramElement(target.id, target.link, stage, target.id === entry.id ? result : null, false,target);
+  const target = tab.inspector ?? {id:entry.id, link:entry.type === 'Object Sequence Diagram' ? 'callers' : 'diagram'};
+  inspectDiagramElement(target.id, target.link, stage, target.id === entry.id ? result : null,target);
 }
 
 async function loadLinks(detail, isProbe, current) {
   const readRelations = async id => {
-    if (!current()) throw new Error('Výber diagramu sa zmenil.');
+    if (!current()) throw new Error('The diagram selection has changed.');
     return (await api(`/api/item/${encodeURIComponent(id)}`)).detail.relations;
   };
   const owners = [];
@@ -1104,7 +1617,7 @@ async function loadLinks(detail, isProbe, current) {
   for (const id of new Set(owners.flat().filter(r=>r.item.nativeClass==='_Ent2_OSDProbe' && r.role.endsWith('_To_OSDProbe')).map(r=>r.item.id)))
     for (const r of await readRelations(id))
       if (r.role==='_Ent2_Symbol_To_Diagram' && r.item.nativeClass==='_Ent2_ObjectSequenceDiagram') callers.set(r.item.id,r.item);
-  return [...callers.values()].sort((a,b)=>a.name.localeCompare(b.name,'sk'));
+  return [...callers.values()].sort((a,b)=>a.name.localeCompare(b.name,'en'));
 }
 
 function diagramLinks(result) {
@@ -1118,17 +1631,17 @@ function diagramLinks(result) {
   return sqdLinks.get(result);
 }
 
-async function inspectDiagramElement(id, link, stage=mainStage, loaded=null, rememberOpen=true, location={id,link}) {
+async function inspectDiagramElement(id, link, stage=mainStage, loaded=null, location={id,link}) {
   const inspector = inspectors.get(stage);
-  if (rememberOpen) localStorage.setItem(inspector.visibilityKey,'open');
   inspector.element = location;
   stage.querySelector('.inspector-back').hidden = !location.previous;
   const sequence = ++inspector.sequence;
   const current = () => sequence === inspector.sequence;
   const panel = inspector.panel;
   inspector.aside.hidden = false;
-  inspector.name.textContent = 'Detail prvku';
-  panel.textContent = 'Načítavam…';
+  setInspectorCollapsed(stage,localStorage.getItem(inspector.visibilityKey)==='closed');
+  inspector.name.textContent = 'Element details';
+  panel.textContent = 'Loading…';
   try {
     const result = loaded ?? (inspector.diagramResult?.entry.id === id ? inspector.diagramResult : await api(`/api/item/${encodeURIComponent(id)}`));
     const { entry, detail } = result;
@@ -1139,7 +1652,7 @@ async function inspectDiagramElement(id, link, stage=mainStage, loaded=null, rem
       const link = document.createElement('a');
       link.href = '#diagram';
       link.className = 'sqd-link';
-      link.setAttribute('aria-label', `Otvoriť ${target.nativeClass==='_Ent2_ClassDiagram'?'CLD':'SQD'}: ${target.name}`);
+      link.setAttribute('aria-label', `Open ${target.nativeClass==='_Ent2_ClassDiagram'?'CLD':'SQD'}: ${target.name}`);
       const arrow = document.createElement('span');
       arrow.setAttribute('aria-hidden', 'true');
       arrow.textContent = '↗';
@@ -1152,14 +1665,14 @@ async function inspectDiagramElement(id, link, stage=mainStage, loaded=null, rem
     };
     const classLinks = link === 'class' ? document.createElement('div') : null;
     if (classLinks) {
-      classLinks.textContent = 'Hľadám súvisiace CLD…';
+      classLinks.textContent = 'Finding related CLDs…';
       panel.append(classLinks);
     }
     if (link === 'sequence') {
       const targets = new Map(detail.relations
         .filter(r => r.role === '_Ent2_ParentOSD_To_ObjectSequenceDiagram' && r.item.nativeClass === '_Ent2_ObjectSequenceDiagram')
         .map(r => [r.item.id, r.item]));
-      if (!targets.size) panel.append('Odkaz nemá priradený sekvenčný diagram.');
+      if (!targets.size) panel.append('No sequence diagram is assigned to this reference.');
       for (const target of targets.values()) {
         panel.append(diagramLink(target));
       }
@@ -1167,7 +1680,7 @@ async function inspectDiagramElement(id, link, stage=mainStage, loaded=null, rem
     const properties = inspectorProperties(detail.attributes);
     panel.append(properties);
     const relations = document.createElement('details'), label = document.createElement('summary');
-    label.textContent = `Všetky prepojenia (${detail.relations.length})`;
+    label.textContent = `All relationships (${detail.relations.length})`;
     relations.append(label);
     relations.addEventListener('toggle', () => {
       if (relations.open && relations.childElementCount === 1 && !relations.dataset.rendered) {
@@ -1175,7 +1688,7 @@ async function inspectDiagramElement(id, link, stage=mainStage, loaded=null, rem
           if(related.id===id)return;
           location.relationsOpen=relations.open;
           location.propertiesOpen=properties.querySelector('details').open;
-          inspectDiagramElement(related.id,undefined,stage,null,true,{id:related.id,previous:location});
+          inspectDiagramElement(related.id,undefined,stage,null,{id:related.id,previous:location});
         });
         relations.dataset.rendered = 'true';
       }
@@ -1188,34 +1701,34 @@ async function inspectDiagramElement(id, link, stage=mainStage, loaded=null, rem
         const targets = await relatedClassDiagrams(detail.relations,current);
         if (!current()) return;
         classLinks.replaceChildren(...targets.map(diagramLink));
-        if (!targets.length) classLinks.textContent = 'Trieda nemá priradený CLD.';
+        if (!targets.length) classLinks.textContent = 'No CLD is assigned to this class.';
       } catch (error) {
-        if (current()) classLinks.textContent = `Súvisiace CLD sa nepodarilo načítať: ${error.message}`;
+        if (current()) classLinks.textContent = `Could not load related CLDs: ${error.message}`;
       }
     }
     if (link === 'sequence' || link === 'callers') {
       const section=document.createElement('section'), heading=document.createElement('h3'), list=document.createElement('div');
-      heading.textContent='Prepojenia';
-      list.textContent='Načítavam prepojenia…';
+      heading.textContent='Links';
+      list.textContent='Loading links…';
       section.append(heading,list);
       panel.insertBefore(section,properties);
       try {
         const callers = await (link==='callers' ? diagramLinks(result) : loadLinks(detail,true,current));
         if(!current())return;
         list.replaceChildren(...callers.map(diagramLink));
-        if(!callers.length)list.textContent='Žiadny SQD na tento cieľ neodkazuje cez probe.';
+        if(!callers.length)list.textContent='No SQD references this target through a probe.';
       } catch(error) {
-        if(current())list.textContent=`Prepojenia sa nepodarilo načítať: ${error.message}`;
+        if(current())list.textContent=`Could not load links: ${error.message}`;
       }
     }
   } catch (error) {
-    if (current()) panel.textContent = `Detail prvku sa nepodarilo načítať: ${error.message}`;
+    if (current()) panel.textContent = `Could not load element details: ${error.message}`;
   }
 }
 
 function inspectorProperties(attributes) {
   const section = document.createElement('section'), heading = document.createElement('h3');
-  heading.textContent = 'Vlastnosti';
+  heading.textContent = 'Properties';
   const visible = document.createElement('div'), more = document.createElement('details');
   const summary = document.createElement('summary'), other = document.createElement('div');
   section.append(heading, visible, more);
@@ -1232,18 +1745,18 @@ function inspectorProperties(attributes) {
     other.replaceChildren();
     let remaining = 0;
     const keys = [...defaults.keys()].filter(key => Object.hasOwn(attributes,key))
-      .concat(Object.keys(attributes).filter(key => !defaults.has(key)).sort((a,b) => a.localeCompare(b,'sk')));
+      .concat(Object.keys(attributes).filter(key => !defaults.has(key)).sort((a,b) => a.localeCompare(b,'en')));
     for (const key of keys) {
       const label = defaults.get(key) ?? key;
       const active = pinned.has(label), parent = active ? visible : other;
       if (!active) remaining++;
-      renderAttributes({ [label]: defaults.has(key) ? attributes[key] || 'Nevyplnené' : attributes[key] }, parent);
+      renderAttributes({ [label]: defaults.has(key) ? attributes[key] || 'Not set' : attributes[key] }, parent);
       const star = document.createElement('button');
       star.type = 'button';
       star.className = 'property-star';
       star.textContent = active ? '★' : '☆';
       star.setAttribute('aria-pressed', String(active));
-      star.title = `${active ? 'Odobrať z predvolených' : 'Pridať medzi predvolené'}: ${label}`;
+      star.title = `${active ? 'Unpin property' : 'Pin property'}: ${label}`;
       star.setAttribute('aria-label', star.title);
       star.addEventListener('click', () => {
         const next = new Set(pinned);
@@ -1255,9 +1768,9 @@ function inspectorProperties(attributes) {
       });
       parent.lastElementChild.querySelector('dt').append(star);
     }
-    summary.textContent = `Ďalšie vlastnosti (${remaining})`;
+    summary.textContent = `More properties (${remaining})`;
     more.hidden = !remaining;
-    if (!Object.keys(attributes).length) visible.append('Objekt nemá vyplnené textové vlastnosti.');
+    if (!Object.keys(attributes).length) visible.append('This object has no text properties.');
     if (focusKey) [...section.querySelectorAll('.property-star')].find(star => star.closest('dt').firstChild.textContent === focusKey)?.focus();
   }
   draw();
@@ -1274,12 +1787,13 @@ function renderAttributes(attributes, panel = $('attributes-panel')) {
   for (const [key, value] of entries) {
     const list = document.createElement('dl'), name = document.createElement('dt'), content = document.createElement('dd');
     list.className = 'attribute';
-    name.textContent = key;
-    content.textContent = preferred.includes(key) || key === 'Celé znenie (Description)' ? descriptionText(value) : value;
+    const fullText = key === 'Full text (Description)' || key === 'Celé znenie (Description)';
+    name.textContent = fullText ? 'Full text (Description)' : key;
+    content.textContent = preferred.includes(key) || fullText ? descriptionText(value) : value;
     list.append(name, content);
     panel.append(list);
   }
-  if (!entries.length) panel.append('Objekt nemá vyplnené textové vlastnosti.');
+  if (!entries.length) panel.append('This object has no text properties.');
 }
 
 function renderRelations(relations, panel = $('relations-panel'), inspect = entry => openLinkedDetail(entry.id, entry)) {
@@ -1297,7 +1811,7 @@ function renderRelations(relations, panel = $('relations-panel'), inspect = entr
     for (const entry of entries) {
       const button = document.createElement('button'), type = document.createElement('small');
       button.className = 'relation';
-      button.textContent = entry.name || '(bez názvu)';
+      button.textContent = entry.name || '(unnamed)';
       type.textContent = entry.type;
       button.append(type);
       button.addEventListener('click', () => inspect(entry));
@@ -1305,7 +1819,7 @@ function renderRelations(relations, panel = $('relations-panel'), inspect = entr
     }
     panel.append(group);
   }
-  if (!relations.length) panel.append('Pre tento objekt neboli načítané žiadne prepojenia.');
+  if (!relations.length) panel.append('No relationships have been loaded for this object.');
 }
 
 function updateFavorite() {
@@ -1329,6 +1843,18 @@ function showPicker() {
   $('picker').showModal();
   discoverRepositories();
   refreshHistory();
+}
+function removableModelRow(button, label, onRemove) {
+  const row = document.createElement('div'), remove = document.createElement('button');
+  row.className = 'history-row';
+  remove.type = 'button';
+  remove.className = 'model-remove';
+  remove.textContent = '×';
+  remove.title = label;
+  remove.setAttribute('aria-label', label);
+  remove.addEventListener('click', handle(onRemove, 'picker-error'));
+  row.append(button, remove);
+  return row;
 }
 async function refreshHistory() {
   try {
@@ -1357,7 +1883,10 @@ async function refreshHistory() {
           await poll();
         } finally { button.disabled = false; }
       }, 'picker-error'));
-      $('recent-models').append(button);
+      $('recent-models').append(removableModelRow(button, `Remove from recently opened: ${selection.model}`, async () => {
+        localStorage.setItem(recentKey, JSON.stringify(recentModels().filter(other => selectionKey(other) !== selectionKey(selection))));
+        await refreshHistory();
+      }));
     }
     const history = await api('/api/history');
     $('history-section').hidden = history.length === 0;
@@ -1366,7 +1895,7 @@ async function refreshHistory() {
       const button = document.createElement('button'), description = document.createElement('small');
       button.type = 'button';
       button.textContent = item.selection.model;
-      description.textContent = `${item.selection.server} / ${item.selection.repository} · ${item.count} objektov · ${item.complete ? 'úplný' : 'čiastočný'} katalóg · ${formatTime(item.updatedAt)}`;
+      description.textContent = `${item.selection.server} / ${item.selection.repository} · ${item.count.toLocaleString('en-US')} objects · ${item.complete ? 'complete' : 'partial'} catalog · ${formatTime(item.updatedAt)}`;
       button.append(description);
       button.addEventListener('click', handle(async () => {
         await api('/api/open', { ...item.selection, offline: true });
@@ -1374,18 +1903,13 @@ async function refreshHistory() {
         closePicker();
         await poll();
       }, 'picker-error'));
-      const row = document.createElement('div'), remove = document.createElement('button');
-      row.className = 'history-row';
-      remove.type = 'button';
-      remove.textContent = 'Zmazať kópiu';
-      remove.addEventListener('click', handle(async () => {
+      const row = removableModelRow(button, `Delete local copy: ${item.selection.model}`, async () => {
         const active = state?.selection && selectionKey(state.selection) === selectionKey(item.selection);
-        if (!confirm(`Zmazať lokálnu kópiu ${item.selection.server} / ${item.selection.repository} / ${item.selection.model}?${active ? ' Otvorený model sa zatvorí.' : ''} Model na serveri sa nezmení.`)) return;
+        if (!confirm(`Delete the local copy of ${item.selection.server} / ${item.selection.repository} / ${item.selection.model}?${active ? ' The current model will be closed.' : ''} The model on the server will not be changed.`)) return;
         await api('/api/cache/remove', { ...item.selection, closeActive: !!active });
         await poll();
         await refreshHistory();
-      }, 'picker-error'));
-      row.append(button, remove);
+      });
       $('history').append(row);
     }
   } catch (error) { showError(error, 'picker-error'); }
@@ -1395,7 +1919,7 @@ function populateRepositories() {
   resetAuthentication();
   const server = $('server').value.trim().toLowerCase();
   const matches = server === discoveredServer ? repositories : [];
-  $('repository').replaceChildren(new Option(matches.length ? 'Vyber repozitár' : 'Najprv načítaj repozitáre zo servera', ''),
+  $('repository').replaceChildren(new Option(matches.length ? 'Select a repository' : 'Load repositories from the server first', ''),
     ...matches.map(repository => new Option(`${repository.name} (${repository.port})`, repository.name)));
   $('repository').disabled = !matches.length;
   repositorySelect.refresh();
@@ -1408,35 +1932,35 @@ function resetModelList() {
   modelChoices = [];
   $('open-model').disabled = true;
   $('picker-status').textContent = '';
-  $('model').replaceChildren(new Option('Najprv načítaj modely repozitára', ''));
+  $('model').replaceChildren(new Option('Load the repository models first', ''));
   $('model').disabled = true;
   modelSelect.refresh();
 }
 
 async function loadModels() {
   const server = $('server').value.trim(), repository = $('repository').value;
-  if (!repository || discoveredServer !== server.toLowerCase()) throw new Error('Najprv vyber repozitár zo zvoleného servera.');
+  if (!repository || discoveredServer !== server.toLowerCase()) throw new Error('Select a repository from the chosen server first.');
   const generation = ++modelListGeneration;
   $('model').disabled = true;
-  $('model').replaceChildren(new Option('Načítavam modely…', ''));
+  $('model').replaceChildren(new Option('Loading models…', ''));
   modelSelect.refresh();
-  $('picker-status').textContent = 'Windows pripojenie a priame čítanie modelov z databázy…';
+  $('picker-status').textContent = 'Connecting through Windows and reading models directly from the database…';
   try {
     const result = await api('/api/models', { server, repository });
     if (generation !== modelListGeneration) return;
-    if (result.complete !== true || !Array.isArray(result.models)) throw new Error('Server nevrátil úplný zoznam modelov.');
+    if (result.complete !== true || !Array.isArray(result.models)) throw new Error('The server did not return a complete model list.');
     modelChoices = result.models;
-    $('model').replaceChildren(new Option(result.models.length ? 'Vyber model' : 'Repozitár neobsahuje modely', ''),
-      ...result.models.map(model => new Option(`${model.name} · verzia ${model.version}`, model.id)));
+    $('model').replaceChildren(new Option(result.models.length ? 'Select a model' : 'The repository contains no models', ''),
+      ...result.models.map(model => new Option(`${model.name} · version ${model.version}`, model.id)));
     $('model').disabled = !result.models.length;
     modelSelect.refresh();
-    $('windows-status').textContent = 'Windows pripojenie je overené; zoznam modelov sa prečítal priamo z databázy bez UserIdent.';
-    $('picker-status').textContent = `${result.models.length} modelov za ${result.elapsedMs} ms · ${server} / ${repository} · TCP ${result.port}. Vyber model a klikni Otvoriť model.`;
+    $('windows-status').textContent = 'Windows connection verified; the model list was read directly from the database without UserIdent.';
+    $('picker-status').textContent = `${result.models.length} models in ${result.elapsedMs} ms · ${server} / ${repository} · TCP ${result.port}. Select a model and click Open model.`;
   } catch (error) {
     if (generation !== modelListGeneration) return;
-    $('model').replaceChildren(new Option('Načítanie modelov zlyhalo', ''));
+    $('model').replaceChildren(new Option('Model loading failed', ''));
     modelSelect.refresh();
-    $('picker-status').textContent = 'Zoznam modelov sa nepodarilo načítať.';
+    $('picker-status').textContent = 'Could not load the model list.';
     throw error;
   }
 }
@@ -1464,12 +1988,12 @@ $('windows-connect').addEventListener('click', async () => {
   const target = $('server').value.trim();
   windowsConnectionBusy = true;
   $('windows-connect').disabled = true;
-  $('windows-status').textContent = 'Windows overuje prístup k zdieľaniu enabler existujúcim sieťovým prihlásením…';
+  $('windows-status').textContent = 'Windows is checking access to the enabler share using the existing network sign-in…';
   try {
     const result = await api('/api/windows-connection', { server: target });
     if (target !== $('server').value.trim()) return;
-    if (!result.shareReadable || !result.networkIdentityVerified) throw new Error('Windows pripojenie nebolo potvrdené.');
-    $('windows-status').textContent = 'Windows prístup k zdieľaniu enabler aj jeho sieťová identita sú overené. Meno ani heslo aplikácia nepýtala. Toto overenie samo o sebe neoveruje prístup k modelom.';
+    if (!result.shareReadable || !result.networkIdentityVerified) throw new Error('The Windows connection was not confirmed.');
+    $('windows-status').textContent = 'Windows access to the enabler share and its network identity have been verified. The application did not request a username or password. This check alone does not verify access to models.';
   } catch (error) {
     if (target === $('server').value.trim()) $('windows-status').textContent = error.message;
   } finally {
@@ -1494,9 +2018,9 @@ $('auth-plaintext').addEventListener('change', () => {
 function updateAuthenticationMode() {
   const plain = $('auth-plaintext').checked;
   $('auth-plaintext-warning').hidden = !plain;
-  $('auth-port-label').textContent = plain ? 'Port brokera' : 'Port TLS vstupu brokera';
-  $('auth-port').placeholder = plain ? '9700' : 'TLS port od správcu';
-  $('auth-prepare').textContent = plain ? 'Pripraviť bežné pripojenie' : 'Overiť zabezpečené spojenie';
+  $('auth-port-label').textContent = plain ? 'Broker port' : 'Broker TLS port';
+  $('auth-port').placeholder = plain ? '9700' : 'TLS port from your administrator';
+  $('auth-prepare').textContent = plain ? 'Prepare plain connection' : 'Verify secure connection';
 }
 
 function updateAuthenticationControls() {
@@ -1536,13 +2060,13 @@ $('auth-current-identity').addEventListener('click', async () => {
   clearCredentials();
   authenticationBusy = true;
   updateAuthenticationControls();
-  $('auth-status').textContent = 'Zisťovanie Windows účtu procesu aplikácie…';
+  $('auth-status').textContent = 'Reading the application process Windows account…';
   try {
     const identity = await api('/api/current-identity');
     if (generation !== authenticationGeneration) return;
     $('auth-username').value = identity.username;
     $('auth-domain').value = identity.domain;
-    $('auth-status').textContent = `Windows účet je predvyplnený. ${identity.isLocalAccount === true ? 'Ide o lokálny účet počítača, nie automaticky o firemné doménové konto. ' : ''}Porovnaj ho s tým, ktorý si už skúšal. Žiadny prihlasovací pokus neprebehol; účet musí byť povolený v UserIdent na cieľovom serveri.`;
+    $('auth-status').textContent = `The Windows account has been filled in. ${identity.isLocalAccount === true ? 'This is a local computer account, not necessarily a corporate domain account. ' : ''}Compare it with the account you have already tried. No sign-in attempt was made; the account must be enabled in UserIdent on the target server.`;
   } catch (error) {
     if (generation === authenticationGeneration) $('auth-status').textContent = error.message;
   } finally {
@@ -1558,14 +2082,14 @@ $('auth-prepare').addEventListener('click', async () => {
     allowPlaintext: $('auth-plaintext').checked };
   authenticationBusy = true;
   updateAuthenticationControls();
-  $('auth-status').textContent = target.allowPlaintext ? 'Príprava bežného TCP pripojenia bez šifrovania…' : 'Overovanie certifikátu a prihlasovacieho profilu cez TLS…';
+  $('auth-status').textContent = target.allowPlaintext ? 'Preparing an unencrypted plain TCP connection…' : 'Verifying the certificate and sign-in profile over TLS…';
   try {
     const result = await api('/api/authentication/prepare', target);
     if (generation !== authenticationGeneration) return;
     if (result.encrypted !== !target.allowPlaintext || (target.allowPlaintext && result.plaintextAcknowledged !== true))
-      throw new Error('Server nepotvrdil zvolený spôsob pripojenia.');
+      throw new Error('The server did not confirm the selected connection method.');
     preparedAuthentication = target;
-    $('auth-status').textContent = `${target.allowPlaintext ? 'Nešifrované TCP pripojenie je pripravené; heslo pôjde čitateľne.' : 'TLS spojenie je overené.'} Prihlasovací profil: ${result.context} / ${result.mechanism}. Môžeš zadať účet; overenie neotvorí model.`;
+    $('auth-status').textContent = `${target.allowPlaintext ? 'The unencrypted TCP connection is ready; the password will be sent in plain text.' : 'The TLS connection is verified.'} Sign-in profile: ${result.context} / ${result.mechanism}. You can enter an account; verification will not open a model.`;
   } catch (error) {
     if (generation === authenticationGeneration) $('auth-status').textContent = error.message;
   } finally {
@@ -1581,13 +2105,13 @@ $('auth-check').addEventListener('click', async () => {
   clearCredentials();
   authenticationBusy = true;
   updateAuthenticationControls();
-  $('auth-status').textContent = input.allowPlaintext ? 'Jednorazové overenie účtu cez nešifrované TCP…' : 'Jednorazové overenie účtu cez TLS…';
+  $('auth-status').textContent = input.allowPlaintext ? 'Verifying the account once over unencrypted TCP…' : 'Verifying the account once over TLS…';
   try {
     const result = await api('/api/authentication/check', input);
     if (generation !== authenticationGeneration) return;
     $('auth-status').textContent = result.credentialsVerified
-      ? 'Účet bol overený. Údaje neboli uložené. Prístup k modelom ani databázová relácia ešte nie sú potvrdené.'
-      : 'Server nepotvrdil overenie účtu.';
+      ? 'The account was verified. Credentials were not saved. Model access and the database session have not yet been confirmed.'
+      : 'The server did not confirm account verification.';
   } catch (error) {
     if (generation === authenticationGeneration) $('auth-status').textContent = error.message;
   } finally {
@@ -1603,22 +2127,22 @@ const discoverRepositories = handle(async () => {
   populateRepositories();
   $('picker-error').hidden = true;
   if (!server) {
-    $('picker-status').textContent = 'Zadaj názov servera alebo vyber uložený model.';
+    $('picker-status').textContent = '';
     return;
   }
   if (!/^[a-z0-9][a-z0-9._-]{0,252}$/i.test(server))
-    throw new Error('Zadaj názov servera alebo IPv4 adresu, nie URL či cestu.');
-  $('picker-status').textContent = 'Priame TCP spojenie s databázovým brokerom…';
+    throw new Error('Enter a server name or IPv4 address, not a URL or path.');
+  $('picker-status').textContent = 'Connecting directly to the database broker over TCP…';
   try {
     const result = await api('/api/repositories', { server });
     if (generation !== repositoryGeneration) return;
     repositories = result.repositories;
     discoveredServer = server.toLowerCase();
     populateRepositories();
-    $('picker-status').textContent = `${repositories.length} repozitárov za ${result.elapsedMs} ms · TCP ${server}:${result.port} · protokol ${result.protocol}. Výber repozitára načíta jeho modely.`;
+    $('picker-status').textContent = `${repositories.length} repositories in ${result.elapsedMs} ms · TCP ${server}:${result.port} · protocol ${result.protocol}. Select a repository to load its models.`;
   } catch (error) {
     if (generation !== repositoryGeneration) return;
-    $('picker-status').textContent = 'Načítanie zoznamu repozitárov zlyhalo.';
+    $('picker-status').textContent = 'Could not load the repository list.';
     throw error;
   }
 }, 'picker-error');
@@ -1631,10 +2155,10 @@ $('model').addEventListener('change', () => { $('open-model').disabled = !$('mod
 $('picker-form').addEventListener('submit', handle(async event => {
   event.preventDefault();
   const model = modelChoices.find(item => item.id === $('model').value);
-  if (!model) throw new Error('Vyber model z načítaného zoznamu.');
+  if (!model) throw new Error('Select a model from the loaded list.');
   const generation = modelListGeneration;
   $('open-model').disabled = true;
-  $('picker-status').textContent = 'Otváram model cez Windows pripojenie…';
+  $('picker-status').textContent = 'Opening the model through the Windows connection…';
   try {
     const opened = await api('/api/open', { server: $('server').value.trim(), repository: $('repository').value, model: model.name, modelId: model.id });
     rememberModel(opened.selection);
@@ -1646,6 +2170,19 @@ $('picker-form').addEventListener('submit', handle(async event => {
   }
 }, 'picker-error'));
 
+function setupSearchClear(input) {
+  const clear = input.closest('.searchbox').querySelector('.search-clear');
+  const sync = () => { clear.disabled = !input.value; };
+  input.addEventListener('input',sync);
+  clear.addEventListener('click',()=>{
+    input.value = '';
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    input.focus();
+  });
+  sync();
+  return sync;
+}
+const syncCatalogSearchClear = setupSearchClear($('search'));
 $('search').addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(handle(() => runSearch()), 120);
@@ -1670,15 +2207,23 @@ $('relationship-categories').addEventListener('click', event => {
 });
 for (const button of document.querySelectorAll('[data-kind]')) {
   button.addEventListener('click', handle(async () => {
+    clearTimeout(searchTimer);
+    $('search').value = '';
+    syncCatalogSearchClear();
     kind = button.dataset.kind;
     preferredType = kind === 'diagrams' ? defaultDiagramType : '';
+    items = [];
+    relationshipTreeRendered = false;
+    $('results').replaceChildren();
+    $('result-count').textContent = 'Loading…';
+    $('search-time').textContent = '';
     renderState();
-    if (kind === 'relationships') {
-      items = [];
+    try {
       await runSearch();
-      return;
+    } catch (error) {
+      $('result-count').textContent = 'Search failed.';
+      throw error;
     }
-    await runSearch();
   }));
 }
 $('favorites-filter').addEventListener('click', () => {
@@ -1697,19 +2242,93 @@ $('zoom-in').addEventListener('click', () => diagram.zoom(1 / 1.25));
 $('zoom-out').addEventListener('click', () => diagram.zoom(1.25));
 $('fit').addEventListener('click', () => diagram.fit());
 function updateDiagramSearch(view, input, matches) {
-  const count = view.find(input.value);
-  matches.textContent = input.value ? `${count} zhôd` : '';
-  for (const button of input.closest('.diagram-toolbar').querySelectorAll('[data-search-direction]')) button.disabled = !count;
+  const search = diagramSearches.get(input);
+  search.clearTimer();
+  search.syncClear();
+  try {
+    const count = view.find(input.value);
+    const first = count ? view.nextMatch(1) : null;
+    matches.textContent = first ? `${first.index} / ${first.total}` : input.value ? `${count} matches` : '';
+    for (const button of input.closest('.diagram-toolbar').querySelectorAll('[data-search-direction]')) {
+      button.disabled = !count;
+      button.hidden = !count;
+    }
+    search.query = input.value;
+  } catch (error) {
+    matches.textContent = 'Search failed.';
+    for (const button of input.closest('.diagram-toolbar').querySelectorAll('[data-search-direction]')) {
+      button.disabled = true;
+      button.hidden = true;
+    }
+    throw error;
+  } finally {
+    search.cancel();
+  }
 }
+function setDiagramSearchVisible(input, visible) {
+  const pane = input.closest('.window-pane'), toolbar = input.closest('.diagram-toolbar');
+  const toggle = pane.querySelector('[data-command=search]');
+  const restoreFocus = !visible && toolbar.contains(document.activeElement);
+  toolbar.hidden = !visible;
+  toggle.setAttribute('aria-expanded',String(visible));
+  if (visible) {
+    input.focus();
+    input.select();
+    const search = diagramSearches.get(input);
+    if (search.query !== input.value) search.schedule();
+  } else {
+    diagramSearches.get(input).cancel();
+  }
+  if (restoreFocus) toggle.focus();
+}
+
 function setupDiagramSearch(view, input, matches) {
+  const pane = input.closest('.window-pane'), toolbar = input.closest('.diagram-toolbar');
+  const searchToggle = pane.querySelector('[data-command=search]');
+  const progress = toolbar.querySelector('.diagram-search-progress');
+  let timer = null;
+  const search = {
+    query: null,
+    syncClear: setupSearchClear(input),
+    clearTimer() { clearTimeout(timer); timer = null; },
+    cancel() {
+      search.clearTimer();
+      progress.hidden = true;
+      toolbar.removeAttribute('aria-busy');
+    },
+    schedule() {
+      search.cancel();
+      matches.textContent = '';
+      for (const button of toolbar.querySelectorAll('[data-search-direction]')) {
+        button.disabled = true;
+        button.hidden = true;
+      }
+      if (!input.value.trim()) {
+        updateDiagramSearch(view,input,matches);
+        return;
+      }
+      progress.hidden = false;
+      toolbar.setAttribute('aria-busy','true');
+      timer = setTimeout(handle(()=>updateDiagramSearch(view,input,matches)),300);
+    },
+    get pending() { return timer !== null; },
+  };
+  diagramSearches.set(input,search);
+  input.addEventListener('input',search.schedule);
+  toolbar.id ||= `diagram-search-${view.container.parentElement.id}`;
+  searchToggle.setAttribute('aria-controls',toolbar.id);
+  searchToggle.addEventListener('click',()=>setDiagramSearchVisible(input,toolbar.hidden));
+  toolbar.querySelector('.diagram-search-close').addEventListener('click',()=>setDiagramSearchVisible(input,false));
   const toggles = [
     { selector: '.associated-attributes-toggle', key: 'select-reader:show-associated-attributes', property: 'showAssociatedAttributes' },
     { selector: '.operations-toggle', key: 'select-reader:show-operations', property: 'showOperations' },
   ].map(({ selector, key, property }) => {
-    const toggle = input.closest('.diagram-toolbar').querySelector(selector);
+    const toggle = pane.querySelector(selector);
     return { toggle, checkbox: toggle.querySelector('input'), key, property };
   });
   view.container.addEventListener('diagramrender', () => {
+    search.cancel();
+    search.query = null;
     for (const { toggle, checkbox, key, property } of toggles) {
       toggle.hidden = view.data?.uml?.kind !== 'class';
       if (!toggle.hidden) {
@@ -1732,14 +2351,89 @@ function setupDiagramSearch(view, input, matches) {
   for (const button of input.closest('.diagram-toolbar').querySelectorAll('[data-search-direction]'))
     button.addEventListener('click', () => move(Number(button.dataset.searchDirection)));
   input.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setDiagramSearchVisible(input,false);
+      searchToggle.focus();
+      return;
+    }
     if (event.key !== 'Enter') return;
     event.preventDefault();
+    if (search.pending) {
+      handle(()=>updateDiagramSearch(view,input,matches))();
+      return;
+    }
     move(event.shiftKey ? -1 : 1);
   });
 }
+function setupDiagramHelp() {
+  const help = $('diagram-help');
+  const hint = help.querySelector('.diagram-help-text');
+  let hintDismissed = false;
+  let hideTimer;
+  const hideHint = () => {
+    clearTimeout(hideTimer);
+    if (hint.matches(':popover-open')) hint.hidePopover();
+  };
+  const scheduleHide = () => {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      if (!help.matches(':hover, :focus-visible') && !hint.matches(':hover')) hideHint();
+    }, 200);
+  };
+  const showHint = () => {
+    clearTimeout(hideTimer);
+    if (hintDismissed) return;
+    if (!hint.matches(':popover-open')) hint.showPopover();
+    const anchor = help.getBoundingClientRect(), box = hint.getBoundingClientRect();
+    hint.style.left = `${Math.max(8,Math.min(innerWidth-box.width-8,anchor.right-box.width))}px`;
+    hint.style.top = `${Math.max(8,anchor.bottom+box.height+8<=innerHeight ? anchor.bottom+4 : anchor.top-box.height-4)}px`;
+  };
+  help.addEventListener('pointerenter',showHint);
+  hint.addEventListener('pointerenter',showHint);
+  hint.addEventListener('pointerleave',scheduleHide);
+  help.addEventListener('focus',showHint);
+  help.addEventListener('pointerleave',()=>{
+    hintDismissed = false;
+    scheduleHide();
+  });
+  help.addEventListener('blur',()=>{
+    hintDismissed = false;
+    scheduleHide();
+  });
+  document.addEventListener('keydown',event=>{
+    if (event.key === 'Escape' && hint.matches(':popover-open')) {
+      hintDismissed = true;
+      hideHint();
+    }
+  },true);
+  document.addEventListener('scroll',hideHint,true);
+  window.addEventListener('resize',hideHint);
+  help.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      hideHint();
+      event.stopPropagation();
+    }
+  });
+}
+setupDiagramHelp();
 setupDiagramSearch(diagram,$('diagram-search'),$('diagram-matches'));
-$('diagram-search').addEventListener('input', () => updateDiagramSearch(diagram,$('diagram-search'),$('diagram-matches')));
 document.addEventListener('keydown', event => {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.defaultPrevented &&
+      event.key.toLowerCase() === 'f' && !document.querySelector('dialog[open]')) {
+    const panes = [...document.querySelectorAll('.window-pane')]
+      .filter(pane=>pane.querySelector('[data-command=search]').getClientRects().length);
+    const pane = panes.find(pane=>pane.matches(':hover')) ??
+      panes.find(pane=>pane.contains(document.activeElement)) ?? panes[0];
+    if (pane) {
+      closeContextMenu(false);
+      event.preventDefault();
+      if (event.repeat) return;
+      const input = pane.querySelector('.diagram-toolbar input[type=search]');
+      setDiagramSearchVisible(input,input.closest('.diagram-toolbar').hidden);
+      return;
+    }
+  }
   if (event.ctrlKey && !event.altKey && !event.metaKey && !event.defaultPrevented &&
       ((!$('detail').hidden && !$('diagram-panel').hidden) || document.activeElement?.closest('.extra-pane')) && !document.querySelector('dialog[open]')) {
     const zoomIn = ['+', '='].includes(event.key) || event.code === 'NumpadAdd';
@@ -1752,6 +2446,7 @@ document.addEventListener('keydown', event => {
     }
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    closeContextMenu(false);
     collapseCatalog(false);
     event.preventDefault();
     $('search').focus();
@@ -1759,16 +2454,42 @@ document.addEventListener('keydown', event => {
   }
 });
 poll();
-async function refreshReleaseNotice() {
+async function refreshReleaseNotice(force = false) {
+  const {available, current} = await api('/api/update',force ? {} : undefined);
+  if (current) {
+    $('app-version').textContent = `v${current}`;
+    $('app-version').setAttribute('aria-label',`View changelog for version ${current}`);
+  }
+  if (available) $('release-version').textContent = available;
+  $('release-notice').hidden = !available;
+  return available;
+}
+$('check-updates').addEventListener('click',handle(async () => {
+  const button = $('check-updates');
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = 'Checking for updates...';
   try {
-    const {available, current} = await api('/api/update');
-    if (current) $('app-version').textContent = `v${current}`;
-    if (available) $('release-version').textContent = available;
-    $('release-notice').hidden = !available;
-  } catch (error) {
-    console.warn('Dostupnosť novej verzie sa nepodarilo overiť.', error);
+    if (!await refreshReleaseNotice(true)) {
+      button.hidden = true;
+      $('update-status').hidden = false;
+      setTimeout(() => {
+        $('update-status').hidden = true;
+        button.hidden = false;
+      },15_000);
+    }
   } finally {
-    setTimeout(refreshReleaseNotice, 60 * 60 * 1000);
+    button.disabled = false;
+    button.textContent = 'Check for updates';
+  }
+}));
+async function pollReleases() {
+  try {
+    await refreshReleaseNotice();
+  } catch (error) {
+    console.warn('Could not check for a new version.', error);
+  } finally {
+    setTimeout(pollReleases, 60 * 60 * 1000);
   }
 }
-refreshReleaseNotice();
+pollReleases();

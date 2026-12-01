@@ -14,9 +14,9 @@ try {
     foreach ($module in $modules) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "$module.mjs") -Destination $app
     }
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'package.json') -Destination $app
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'package.json'),(Join-Path $PSScriptRoot 'CHANGELOG.md') -Destination $app
     $web = New-Item -ItemType Directory -Path (Join-Path $app 'web')
-    foreach ($asset in 'index.html','app.mjs','diagram.mjs','style.css','uml.mjs','relationships.mjs','searchable-select.mjs') {
+    foreach ($asset in 'index.html','app.mjs','diagram.mjs','style.css','uml.mjs','relationships.mjs','searchable-select.mjs','changelog.mjs','tab-order.mjs') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "web\$asset") -Destination $web.FullName
     }
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
