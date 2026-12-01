@@ -7,6 +7,48 @@ import { Cache, identity, normalize, search, validateId, validateSelection } fro
 import { Diagram, geometry, numbers } from '../web/diagram.mjs';
 import { runInNewContext } from 'node:vm';
 
+test('update notice downloads the advertised setup and opens its exact release without cancelling the download', async () => {
+  const [source, html] = await Promise.all([
+    readFile(new URL('../web/app.mjs', import.meta.url), 'utf8'),
+    readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
+  ]);
+  const handlers = new Map(), opened = [], requests = [];
+  const controls = new Map(['app-version', 'release-version', 'release-download', 'release-notice'].map(id => [id, {
+    dataset:{}, setAttribute(){}, addEventListener:(name, handler)=>handlers.set(name, handler),
+  }]));
+  let available = '1.6.0';
+  const refresh = runInNewContext(
+    source.slice(source.indexOf('async function refreshReleaseNotice('), source.indexOf("$('check-updates').addEventListener(")) +
+    '\nrefreshReleaseNotice;',
+    {$:id=>controls.get(id), window:{open:(...args)=>opened.push(args)}, api:async (...args)=>{
+      requests.push(args);
+      return {current:'1.5.0', available};
+    }},
+  );
+  const link = /<a\b[^>]*\bid="release-download"[^>]*>/.exec(html)?.[0];
+  assert.ok(link);
+  assert.doesNotMatch(link, /\btarget=/);
+  for (const version of ['1.6.0', '1.7.0']) {
+    available = version;
+    assert.equal(await refresh(), version);
+    assert.equal(controls.get('release-notice').hidden, false);
+    assert.equal(controls.get('release-version').textContent, version);
+    assert.equal(controls.get('release-download').href,
+      `https://github.com/DITEC-dobnak/SelectReader/releases/download/v${version}/SelectReader-Setup-${version}-win-x64.exe`);
+    let prevented = false;
+    handlers.get('click')({preventDefault(){prevented=true;}});
+    assert.equal(prevented, false);
+    assert.deepEqual(opened.at(-1), [
+      `https://github.com/DITEC-dobnak/SelectReader/releases/tag/v${version}`, '_blank', 'noopener,noreferrer',
+    ]);
+  }
+  available = null;
+  assert.equal(await refresh(true), null);
+  assert.equal(controls.get('release-notice').hidden, true);
+  assert.equal(requests.at(-1)[0], '/api/update');
+  assert.equal(Object.keys(requests.at(-1)[1]).length, 0);
+});
+
 test('diagram warnings stay in each inspector when element details change and clear on the next diagram', async () => {
   const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
   const createElement = tag => ({

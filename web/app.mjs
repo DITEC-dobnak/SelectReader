@@ -2460,10 +2460,18 @@ async function refreshReleaseNotice(force = false) {
     $('app-version').textContent = `v${current}`;
     $('app-version').setAttribute('aria-label',`View changelog for version ${current}`);
   }
-  if (available) $('release-version').textContent = available;
+  if (available) {
+    $('release-version').textContent = available;
+    const releases = 'https://github.com/DITEC-dobnak/SelectReader/releases';
+    $('release-download').href = `${releases}/download/v${available}/SelectReader-Setup-${available}-win-x64.exe`;
+    $('release-download').dataset.releaseUrl = `${releases}/tag/v${available}`;
+  }
   $('release-notice').hidden = !available;
   return available;
 }
+$('release-download').addEventListener('click', () => {
+  window.open($('release-download').dataset.releaseUrl, '_blank', 'noopener,noreferrer');
+});
 $('check-updates').addEventListener('click',handle(async () => {
   const button = $('check-updates');
   if (button.disabled) return;

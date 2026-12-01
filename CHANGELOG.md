@@ -2,6 +2,9 @@
 
 ## v1.5.0 - 1.12.2026
 
+- Added a per-user Windows installer with Start menu and optional desktop shortcuts, in-place upgrades and uninstallation.
+- Installed builds keep local model copies, logs and default exports outside the installation directory; portable builds retain their existing layout.
+- The update notification downloads the Windows setup and opens the corresponding GitHub release page.
 - Fixed rendering of various diagram types, including state, concept-state, BPMN, use case, class, General Graphics and table relationships.
 - Unified diagram controls: scrolling pans, Ctrl+scroll zooms, with consistent text selection and dragging.
 - Added pinned and draggable tabs, multi-row tab headers and tab context menus.

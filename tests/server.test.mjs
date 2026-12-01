@@ -2,12 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, rm, access, readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, rm, access, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Cache } from '../reader.mjs';
-import { createServer, Reader, currentWindowsIdentity, checkRelease } from '../server.mjs';
+import { createServer, Reader, currentWindowsIdentity, checkRelease, dataDirectory } from '../server.mjs';
 import { ModelReadError } from '../direct-models.mjs';
 import { diagnosticLog } from '../diagnostic-log.mjs';
 import { selection, diagram, item, snapshot } from './fixture.mjs';
@@ -29,6 +29,20 @@ async function setup(t, options = {}) {
   });
   return { reader, cache, server, base, post };
 }
+
+test('installed builds separate persistent data from binaries while portable builds keep local data', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'select-reader-install-test-'));
+  t.after(() => rm(directory, {recursive:true, force:true}));
+  const localAppData = path.join(directory, 'user-data');
+  assert.equal(dataDirectory({appRoot:directory, localAppData}), directory);
+  await writeFile(path.join(directory, 'SelectReader.install.ini'), '[Installation]\nMode=installed\n');
+  assert.equal(dataDirectory({appRoot:directory, localAppData}), path.join(localAppData, 'SelectReader', 'Data'));
+  assert.equal(dataDirectory({appRoot:path.join(directory, 'updated-app'), installed:true, localAppData}),
+    path.join(localAppData, 'SelectReader', 'Data'));
+  for (const invalid of ['', 'relative-path']) {
+    assert.throws(() => dataDirectory({appRoot:directory, localAppData:invalid}), /LOCALAPPDATA/);
+  }
+});
 
 test('legacy state diagrams refresh action captions online and remain usable offline', async t => {
   const {reader} = await setup(t);

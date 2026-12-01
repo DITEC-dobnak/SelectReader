@@ -149,6 +149,7 @@ public sealed class ReaderTray : IDisposable
     {
         Application.EnableVisualStyles();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+        using (var running = new System.Threading.Mutex(false, @"Local\SelectReader.Desktop"))
         using (var host = new ReaderTray(portable)) {
             host.Launch(true);
             host.tray.Visible = !portable;

@@ -12,10 +12,22 @@ Verzia vedľa názvu aplikácie je odkaz na modal **Changelog** s históriou zmi
 
 ## Začni tu
 
-1. Na Windows x64 rozbaľ celý `SelectReader-win-x64.zip` do zapisovateľného priečinka a spusti `SelectReader.exe`. Reader sa otvorí v maximalizovanom okne. Potrebuješ Microsoft Edge; Node.js je pribalený.
+1. Na Windows x64 spusti `SelectReader-Setup-X.Y.Z-win-x64.exe`, alebo rozbaľ celý prenosný `SelectReader-win-x64.zip` do zapisovateľného priečinka a spusti `SelectReader.exe`. Reader sa otvorí v maximalizovanom okne. Potrebuješ Microsoft Edge; Node.js je pribalený.
 2. Klikni na **Vybrať model**, zadaj server, vyber repozitár a model a klikni na **Otvoriť model**. Do výberu repozitára aj modelu môžeš písať a filtrovať zoznam podľa časti názvu bez rozlišovania veľkosti písmen. Položku potvrď kliknutím alebo šípkami a Enterom. Tvoj účet Windows musí mať prístup k zdieľaniu `\\server\enabler`. Diagnostika je v dialógu úplne skrytá.
 3. V katalógu prepni medzi **Diagramy**, **Slovník** a stromom **Relationships**. Stlač `Ctrl+K` a vyhľadaj položku podľa názvu. V názvoch diagramov môžeš vynechať medzery aj diakritiku: `exportrozhodnuti` nájde aj **Export rozhodnutí**. Kliknutím na prvok diagramu otvoríš jeho detail a prepojenia. V strome Relationships kliknutím na názov rozbalíš konár; položky diagramov sa namiesto toho otvoria v detaile. Šípkou môžeš rozbaliť alebo zbaliť ostatné konáre. Na porovnanie diagramov použi ikonový prepínač **Rozloženie diagramov** v hornej lište: jedno okno, dve vedľa seba alebo štyri okná.
-4. Prenosný Reader nezobrazuje ikonu pri hodinách. Ukončíš ho zavretím posledného okna. Ak prebieha export, zavretie treba potvrdiť.
+4. Balený Reader nezobrazuje ikonu pri hodinách. Ukončíš ho zavretím posledného okna. Ak prebieha export, zavretie treba potvrdiť.
+
+### Inštalácia a aktualizácia
+
+Inštalátor nevyžaduje administrátorské práva. Predvolene nainštaluje aplikáciu do `%LOCALAPPDATA%\Programs\Select Reader`; môžeš vybrať iný priečinok. Vytvorí odkaz v ponuke Štart a voliteľne aj na ploche.
+
+Pri aktualizácii ukonči Reader a spusti nový inštalátor. Nájde pôvodný inštalačný priečinok aktuálneho používateľa a prepíše programové súbory. Ak Reader ešte beží, inštalátor ťa vyzve na jeho ukončenie; export násilne neprerušuje. Kliknutie na **Download new version** v upozornení začne sťahovať setup EXE a zároveň otvorí stránku konkrétneho vydania na GitHube. Aplikácia nič sama neinštaluje.
+
+Nainštalovaná verzia ukladá lokálne modely do `%LOCALAPPDATA%\SelectReader\Data\.cache`, logy do `Data\logs` a predvolené exporty do `Data\exports`. Aktualizácia ani odinštalovanie tieto dáta nemažú. Nastavenia rozhrania zostávajú v existujúcom profile Edge `%LOCALAPPDATA%\SelectReader\Edge`.
+
+Prenosný ZIP naďalej ukladá `.cache`, `logs` a `exports` vedľa aplikácie. Inštalátor ho automaticky nevyhľadáva ani neaktualizuje. Pri prechode z ZIP-u môžeš po ukončení Readeru skopírovať tieto tri priečinky do `%LOCALAPPDATA%\SelectReader\Data`. Značku `SelectReader.install.ini` v inštalačnom priečinku nemaž: odlišuje nainštalovanú verziu od prenosnej.
+
+Aplikáciu odinštaluješ cez **Nastavenia Windows → Aplikácie → Select Reader**. Používateľské dáta sa ponechajú pre prípad opätovnej inštalácie.
 
 V katalógu **Diagramy** zobrazí posledný filter **Všetky** diagramy všetkých typov v jednom zozname. Zapnutím hviezdičky obmedzíš zoznam na obľúbené diagramy.
 
@@ -117,13 +129,13 @@ Násobnosti sa zobrazujú ako v Select Architecte: `EndMultiplicityUML` pri zdro
 
 Markdown export zachováva násobnosti v textovom zozname asociácií aj v Mermaid diagrame vrátane `*`. Agregáciu a kompozíciu označuje podľa údajov `Aggregate` a `CompositeAggregation`, nie podľa názvu väzby.
 
-**Bez siete:** V dialógu **Vybrať model → Lokálne kópie** otvor uložený model. Kópia v priečinku `.cache` pri aplikácii nie je úplnou zálohou: bez siete otvoríš len diagramy a detaily, ktoré už Reader uložil.
+**Bez siete:** V dialógu **Vybrať model → Lokálne kópie** otvor uložený model. Kópia v priečinku `.cache` nie je úplnou zálohou: bez siete otvoríš len diagramy a detaily, ktoré už Reader uložil. Jej umiestnenie závisí od spôsobu inštalácie opísaného vyššie.
 
 **Export:** Klikni na **Export modelu do .md**, ponechaj predvolený priečinok `exports` alebo vyber vlastný a klikni na **Spustiť export**. Reader nechaj spustený a pripojený k serveru: export číta celý model aj pri otvorenej lokálnej kópii. Hotovú dokumentáciu otvor cez `index.md`.
 
 ## Zo zdrojov
 
-**Diagnostika:** Pri probléme nájdeš vedľa aplikácie `logs\reader.log` (čas UTC, spustenie a ukončenie, čítanie katalógu, export a chybové kódy). Pri dosiahnutí 512 KiB sa súbor odloží ako `reader.previous.log` a nahradí staršiu kópiu. Oba súbory spolu zaberú najviac 1 MiB. Obsah modelov, požiadavky, heslá ani názvy serverov sa do logu nezapisujú.
+**Diagnostika:** Pri probléme nájdeš `logs\reader.log` v dátovom priečinku opísanom vyššie (čas UTC, spustenie a ukončenie, čítanie katalógu, export a chybové kódy). Pri dosiahnutí 512 KiB sa súbor odloží ako `reader.previous.log` a nahradí staršiu kópiu. Oba súbory spolu zaberú najviac 1 MiB. Obsah modelov, požiadavky, heslá ani názvy serverov sa do logu nezapisujú.
 
 **Aktualizácie:** Pri spustení Reader na pozadí skontroluje najnovší stabilný release na GitHube. Ak je novší, zobrazí odkaz na stiahnutie. Nič sám neinštaluje a bez internetu môžeš pracovať ďalej. Balíky staršie ako 1.1.0 túto kontrolu nemajú.
 
@@ -134,9 +146,12 @@ Na Windows potrebuješ Node.js 22 alebo novší. Príkazy spúšťaj v koreňovo
 | Spustiť Reader na `http://127.0.0.1:4317` | `npm start` |
 | Spustiť testy | `npm test` |
 | Vytvoriť `dist\SelectReader-win-x64.zip` | `.\Build-Portable.ps1` |
+| Vytvoriť ZIP aj `dist\SelectReader-Setup-X.Y.Z-win-x64.exe` | `.\Build-Installer.ps1` |
 
 [Skript na vytvorenie ZIP-u](./Build-Portable.ps1) spusti v PowerShelli s x64 verziou Node.js a kompilátorom C# z .NET Frameworku 4.x.
 
+[Build inštalátora](./Build-Installer.ps1) navyše potrebuje **Inno Setup 6.3 alebo novší**. Kompilátor nájde v štandardných umiestneniach alebo v `PATH`; vlastnú cestu zadáš cez `.\Build-Installer.ps1 -IsccPath 'C:\Tools\Inno Setup 6\ISCC.exe'`. Obsah vychádza z rovnakého čistého ZIP-u, nie z pracovného priečinka s cache alebo exportmi. Pevné `AppId` v [SelectReader.iss](./SelectReader.iss) nemeň medzi vydaniami: Windows podľa neho nájde existujúcu inštaláciu.
+
 Reader kontroluje nové vydanie pri spustení a potom raz za hodinu. Okná toho istého Readeru zdieľajú výsledok kontroly. Pri výpadku siete sa ďalší pokus vykoná o hodinu bez prerušenia práce.
 
-Pri vydaní nastav `version` v [package.json](./package.json) pred buildom. ZIP prilož k [GitHub Releases](https://github.com/DITEC-dobnak/SelectReader/releases) pod zodpovedajúcim tagom `vMAJOR.MINOR.PATCH` a vydanie označ ako najnovšie stabilné.
+Pri vydaní nastav `version` v [package.json](./package.json) pred buildom. ZIP aj inštalačné EXE prilož k [GitHub Releases](https://github.com/DITEC-dobnak/SelectReader/releases) pod zodpovedajúcim tagom `vMAJOR.MINOR.PATCH` a vydanie označ ako najnovšie stabilné. Inštalátor zatiaľ nie je digitálne podpísaný, preto môže Windows SmartScreen zobraziť upozornenie.

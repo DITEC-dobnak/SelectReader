@@ -17,6 +17,16 @@ import { diagnosticLog } from './diagnostic-log.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
+export function dataDirectory({
+  appRoot = root, installed = existsSync(path.join(appRoot, 'SelectReader.install.ini')),
+  localAppData = process.env.LOCALAPPDATA,
+} = {}) {
+  if (!installed) return appRoot;
+  if (!localAppData || !path.isAbsolute(localAppData))
+    throw new Error('LOCALAPPDATA must contain an absolute path for the installed Reader.');
+  return path.join(localAppData, 'SelectReader', 'Data');
+}
+
 function cachedDetailForDisplay(detail) {
   const oldAttachmentWarning = ': príloha nie je textový dokument; jej bajty sa nevykresľujú ako text.';
   const attachmentWarning = ': the attachment is not a text document; its bytes are not rendered as text.';
@@ -304,7 +314,7 @@ export function createServer(reader, cache, {
   identityProvider = currentWindowsIdentity, windowsConnect = authenticateWindowsShare, logger = console,
   directModels = listModels, releaseProvider = checkRelease,
   nativeCatalog = loadNativeCatalog, nativeDetail = loadNativeDetail,
-  markdownExport = new ExportJob(path.join(root, 'exports')),
+  markdownExport = new ExportJob(path.join(dataDirectory(), 'exports')),
   folderPicker = chooseExportFolder, folderOpener = openExportFolder,
   onExit, idleMs = 15000, desktop = false, desktopIdleMs = 2000,
 } = {}) {
@@ -586,7 +596,7 @@ async function main(logger) {
   const edge = desktop && [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA]
     .filter(Boolean).map(base => path.join(base, 'Microsoft', 'Edge', 'Application', 'msedge.exe')).find(file => existsSync(file));
   if (desktop && !edge) throw new Error('The standalone window requires Microsoft Edge to be installed.');
-  const cache = new Cache(path.join(root, '.cache'));
+  const cache = new Cache(path.join(dataDirectory(), '.cache'));
   const reader = new Reader(cache);
   const server = createServer(reader, cache, {logger, desktop: process.argv.includes('--desktop-mode'), onExit(command) {
     reader.cancelRetry();
@@ -641,7 +651,7 @@ async function main(logger) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv.includes('--serve')) {
-    const file = diagnosticLog(path.join(root,'logs'));
+    const file = diagnosticLog(path.join(dataDirectory(),'logs'));
     const logger = {info:file.info, error(record) { file.error(record); console.error(record); }};
     main(logger).catch(error => {
       logger.error({event:'reader-start-failed',code:error.code});
