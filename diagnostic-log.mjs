@@ -4,11 +4,14 @@ import path from 'node:path';
 export function diagnosticLog(directory, limit = 512 * 1024) {
   const file = path.join(directory, 'reader.log');
   let warned = false;
-  function write(level, {event, code, status}) {
+  function write(level, {event, code, status, attempt, serverCode, source}) {
     // Never serialize the original object: it may contain model data or credentials.
     const line = JSON.stringify({time:new Date().toISOString(), level, event,
       ...(typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,47}$/.test(code) ? {code} : {}),
-      ...(Number.isInteger(status) ? {status} : {})}) + '\n';
+      ...(Number.isInteger(status) ? {status} : {}),
+      ...(Number.isInteger(attempt) ? {attempt} : {}),
+      ...(Number.isInteger(serverCode) ? {serverCode} : {}),
+      ...(typeof source === 'string' && /^[\w-]+\.mjs:\d+:\d+$/.test(source) ? {source} : {})}) + '\n';
     try {
       mkdirSync(directory, {recursive:true});
       if ((statSync(file,{throwIfNoEntry:false})?.size ?? 0) + Buffer.byteLength(line) > limit)

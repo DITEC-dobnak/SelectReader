@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -21,6 +22,37 @@ public sealed class ReaderTray : IDisposable
     readonly Icon icon;
     Process server;
     readonly bool portable;
+    readonly HashSet<IntPtr> windows = new HashSet<IntPtr>();
+    bool sawWindow, sentClose;
+
+    delegate bool WindowVisitor(IntPtr hwnd, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(WindowVisitor visitor, IntPtr data);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int limit);
+
+    void CheckWindows()
+    {
+        string title = "Select Reader [" + server.Id + "]";
+        var current = new HashSet<IntPtr>();
+        var text = new StringBuilder(512);
+        EnumWindows(delegate(IntPtr hwnd, IntPtr unused) {
+            if (IsWindowVisible(hwnd)) {
+                // Remember the HWND through a reload or a temporary change of caption.
+                if (windows.Contains(hwnd)) current.Add(hwnd);
+                else if (GetWindowText(hwnd, text, text.Capacity) > 0 &&
+                    text.ToString().StartsWith(title, StringComparison.Ordinal)) current.Add(hwnd);
+            }
+            return true;
+        }, IntPtr.Zero);
+        windows.Clear();
+        windows.UnionWith(current);
+        if (windows.Count != 0) sawWindow = true;
+        else if (sawWindow && !sentClose) {
+            sentClose = true;
+            try { server.StandardInput.WriteLine("last-window-closed"); server.StandardInput.Close(); }
+            catch (IOException) { if (!server.HasExited) throw; }
+        }
+    }
 
     [DllImport("user32.dll")]
     static extern bool DestroyIcon(IntPtr handle);
@@ -66,11 +98,13 @@ public sealed class ReaderTray : IDisposable
 
     void Launch(bool open)
     {
+        windows.Clear();
+        sawWindow = sentClose = false;
         string node = portable ? Path.Combine(Environment.CurrentDirectory, "runtime", "node.exe") : "node.exe";
         var start = new ProcessStartInfo(node, "server.mjs --serve" + (portable ? " --desktop-mode" : "") +
             (open ? (portable ? " --desktop" : " --open") : "")) {
             WorkingDirectory = Environment.CurrentDirectory, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true,
+            RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = portable,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
         server = new Process { StartInfo = start };
@@ -112,7 +146,7 @@ public sealed class ReaderTray : IDisposable
         string line;
         while (output.TryDequeue(out line)) log.AppendText(line + Environment.NewLine);
         if (log.TextLength > 120000) log.Text = log.Text.Substring(log.TextLength - 80000);
-        if (!done) return;
+        if (!done) { if (portable) CheckWindows(); return; }
         int code = server.ExitCode;
         server.Dispose();
         server = null;

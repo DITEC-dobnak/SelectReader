@@ -312,12 +312,13 @@ export async function loadNativeCatalog(selection, {
 
 export async function loadNativeDetail(selection, entry, context, options = {}) {
   return withNativeDetails(selection, context, read => read(entry), {
+    cacheExportClass: entry.nativeClass === '_Ent2_ClassDiagram',
     ...(entry.nativeClass.endsWith('Diagram') ? { timeoutMs: 60000 } : {}),
     ...options,
   });
 }
 
-export async function withNativeDetails(selection, context, action, { exportMode = false, classCache, ...options } = {}) {
+export async function withNativeDetails(selection, context, action, { exportMode = false, cacheExportClass = false, classCache, ...options } = {}) {
   return withDatastore(selection.server, selection.repository, async ({ exchange, identity, decodeText }) => {
     const resolved = await modelContext(exchange, identity, selection, decodeText);
     // A snapshot pins the model ID, but has no live session context to compare.
@@ -330,7 +331,7 @@ export async function withNativeDetails(selection, context, action, { exportMode
       if (valuesByObject.has(key)) return valuesByObject.get(key);
       const values = decodeNativeAttributes(await readNativeAttributes(exchange, identity, object, contextId), decodeText);
       const documents = semantic ? values.longValues.filter(attribute => attribute.wireName === '_Ent2_InitialValue' ||
-        (exportMode && /_(Description|DefaultValue)$/.test(attribute.wireName))) :
+        ((exportMode || cacheExportClass) && /_(Description|DefaultValue)$/.test(attribute.wireName))) :
         exportMode ? values.longValues.filter(attribute =>
           ['Description','Notes','Documentation','PreConditions','PostConditions','Text','ActualParameters','StepType'].includes(attribute.name)) : values.longValues;
       for (const attribute of documents) {
@@ -365,7 +366,7 @@ export async function withNativeDetails(selection, context, action, { exportMode
     };
     const semanticRoles = {
       _Ent2_Class: ['_Ent2_Class_To_Attribute', '_Ent2_Class_To_Operation', '_Ent2_Class_To_Namespace',
-        ...(exportMode ? ['_Ent2_UserStereotypedItem_To_UserStereotype'] : [])],
+        ...(exportMode || cacheExportClass ? ['_Ent2_UserStereotypedItem_To_UserStereotype'] : [])],
       _Ent2_Attribute: ['_Ent2_TypedAttribute_To_DataType'],
       _Ent2_Operation: ['_Ent2_Operation_To_Parameter', '_Ent2_TypedOperation_To_ReturnType'],
       _Ent2_Parameter: ['_Ent2_TypedParameter_To_DataType'],
@@ -380,7 +381,7 @@ export async function withNativeDetails(selection, context, action, { exportMode
       if (!roles) throw new Error('Unsupported UML semantic object class.');
       // Leaf types don't need ordered member lists. Read their local links in one
       // request instead of querying separately for each possible datatype class.
-      if (exportMode && ['_Ent2_Attribute','_Ent2_Parameter','_Ent2_Role'].includes(object.nativeClass)) {
+      if ((exportMode || cacheExportClass) && ['_Ent2_Attribute','_Ent2_Parameter','_Ent2_Role'].includes(object.nativeClass)) {
         const values = await valuesFor(object, true);
         const rows = await readNativeRelationships(exchange, identity, object, contextId);
         const result = { attributes: values.attributes, warnings: values.warnings,
@@ -436,7 +437,7 @@ export async function withNativeDetails(selection, context, action, { exportMode
       if (entry.nativeClass === '_Ent2_ObjectSequenceDiagram') {
         try {
           uml = await sequenceDiagramData(symbols, (owner, children, role = '_Ent2_ParentStep_To_ChildStep') =>
-            orderedItems(owner, role, '_Ent2_OSDStep'), {allowUnplaced:exportMode});
+            orderedItems(owner, role, '_Ent2_OSDStep'), {allowUnplaced:true});
         } catch (error) {
           if (error.code === 'SQD_INCOMPLETE_ORDER') throw new ModelReadError(error.code,error.message,422);
           throw error;
@@ -462,6 +463,8 @@ export async function withNativeDetails(selection, context, action, { exportMode
       if (stateData) detail.warnings.push(...stateData.warnings);
       diagram = { symbols:stateData?.symbols ?? symbols, ...(uml ? { uml, schemaVersion: 3 } : {}),
         ...(stateData ? {schemaVersion:1} : {}), ...(tableData ? { tableData } : {}) };
+      if (cacheExportClass && entry.nativeClass === '_Ent2_ClassDiagram')
+        diagram.exportUml = await classDiagramData(symbols, readSemantic, orderedItems, undefined, true);
       if (!exportMode) {
         try {
           diagram.history = await readDiagramHistory(exchange, identity, entry, contextId, decodeText);

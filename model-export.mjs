@@ -21,9 +21,9 @@ async function publishPages(staging, base, name) {
 }
 const json = async file => JSON.parse(await readFile(file, 'utf8'));
 const sortedKey = s => [s.server,s.repository,s.model,s.modelId];
-const maxConcurrentReads = 20;
+export const maxConcurrentReads = 20;
 export async function exportModel(selection, base, {
-  signal: externalSignal, progress = () => {}, catalog = loadNativeCatalog, session = withNativeDetails, resume, waitForRetry = delay, concurrency = maxConcurrentReads,
+  signal: externalSignal, progress = () => {}, catalog = loadNativeCatalog, session = withNativeDetails, cachedDiagram, resume, waitForRetry = delay, concurrency = maxConcurrentReads,
 } = {}) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > maxConcurrentReads) throw new RangeError(`The number of concurrent reads must be between 1 and ${maxConcurrentReads}.`);
   const stop = new AbortController();
@@ -81,9 +81,19 @@ export async function exportModel(selection, base, {
       fields:{Type:s.fields.Type,Text:s.fields.Text,Name:s.fields.Name,StepType:s.fields.StepType},
       relations:d.diagram.uml?[]:s.relations.filter(r=>d.diagram.symbols.some(x=>x.id===r.item.id))}))}});
   const missing=[];
+  const saveDetail=async(p,detail)=>{
+    check();
+    if(!detail.diagram) throw new Error(`Missing diagram content for ${p.name}.`);
+    await writeFile(`${dataFile(p)}.tmp`,JSON.stringify(compact(detail)));
+    await rename(`${dataFile(p)}.tmp`,dataFile(p));
+    saved++;
+    notify('read',p.name,saved,pages.length);
+  };
   for (const p of pages) {
     check();
-    if (resume && await exists(dataFile(p))) saved++; else missing.push(p);
+    if (resume && await exists(dataFile(p))) { saved++; continue; }
+    const detail=cachedDiagram?.(p,index.contextId);
+    if(detail) await saveDetail(p,detail); else missing.push(p);
   }
   let next=0;
   const batchSize=Math.max(1,Math.min(8,Math.ceil(missing.length/concurrency)));
@@ -94,13 +104,7 @@ export async function exportModel(selection, base, {
         const batch=missing.slice(next,next+batchSize);
         next+=batchSize;
         await readBatch(batch,'read',0,pages.length,async (p,read)=>{
-        const detail=await read(p);
-        check();
-        if(!detail.diagram) throw new Error(`Missing diagram content for ${p.name}.`);
-        await writeFile(`${dataFile(p)}.tmp`,JSON.stringify(compact(detail)));
-        await rename(`${dataFile(p)}.tmp`,dataFile(p));
-        saved++;
-        notify('read',p.name,saved,pages.length);
+          await saveDetail(p,cachedDiagram?.(p,index.contextId) ?? await read(p));
         });
       }
     } catch (error) { stop.abort(error); throw error; }
@@ -176,8 +180,19 @@ export class ExportJob {
     const startedAt=Date.now(), elapsedMs=resume ? this.state.elapsedMs : 0;
     const duration=()=>elapsedMs+Math.max(0,Date.now()-startedAt);
     this.state={phase:'index',active:true,model:selection.model,run:run || undefined,startedAt,elapsedMs};
+    const generation=reader.generation;
+    const cachedDiagram=(page,context)=>{
+      if(reader.generation!==generation || (reader.nativeContext && reader.nativeContext!==context)) return;
+      const detail=reader.details?.get(page.id), d=detail?.diagram;
+      if(!Array.isArray(d?.symbols) || !Array.isArray(detail.relations) ||
+        !d.symbols.every(s=>s.fields && (d.uml || Array.isArray(s.relations)))) return;
+      if(page.nativeClass==='_Ent2_ClassDiagram')
+        return d.exportUml ? {...detail,diagram:{...d,uml:d.exportUml}} : undefined;
+      if(page.nativeClass==='_Ent2_ObjectSequenceDiagram' && (!d.uml || d.schemaVersion!==3)) return;
+      return detail;
+    };
     const attempt=()=>this.execute(selection,this.state.run ? path.dirname(this.state.run) : base,{
-      signal:controller.signal,resume:this.state.run,progress:p=>Object.assign(this.state,p)});
+      signal:controller.signal,resume:this.state.run,cachedDiagram,progress:p=>Object.assign(this.state,p)});
     this.finished=attempt().catch(async error=>{
       controller.signal.throwIfAborted();
       Object.assign(this.state,{phase:'retry',current:error.exportItem ?? this.state.current,error:error.message});

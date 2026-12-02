@@ -33,6 +33,8 @@ Aplikáciu odinštaluješ cez **Nastavenia Windows → Aplikácie → Select Rea
 
 V katalógu **Diagramy** zobrazí posledný filter **Všetky** diagramy všetkých typov v jednom zozname. Zapnutím hviezdičky obmedzíš zoznam na obľúbené diagramy.
 
+Po dokončení online katalógu aj pri otvorení lokálnej kópie Reader doťahuje zo servera najviac 20 chýbajúcich diagramov naraz, rovnako ako pri exporte. Pri lokálnej kópii používa uložený katalóg a už uložené diagramy nesťahuje znova. Aj bez siete môžeš hneď pracovať s tým, čo máš uložené. Pri modeli vidíš počet uložených diagramov; pri chybách prejdi kurzorom na počítadlo a zobrazia sa ich názvy. Prepnutie modelu alebo ukončenie Readeru sťahovanie zastaví.
+
 Každý podporovaný typ diagramu má vlastnú farebnú ikonu v zozname, vo filtri typov aj v hlavičke diagramu, s farbami prispôsobenými svetlému a tmavému režimu.
 
 Use case diagramy zachovávajú polohy a ohyby zo Select Architectu. Väzby include a extend sú čiarkované šípky ukončené na obvode prvkov, nie v ich strede. Nad diagramami sa nezobrazuje informačný počet symbolov ani všeobecná nápoveda; upozornenia na nevykreslený obsah zostávajú viditeľné.
@@ -71,7 +73,32 @@ Pri prepnutí medzi Diagrams, Dictionary a Relationships sa vyhľadávací text 
 
 Ľavý panel zbalíš tlačidlom vedľa vyhľadávania. Rozbalíš ho kliknutím kdekoľvek na zbalený pás alebo po jeho označení klávesom Tab stlačením Enteru či medzerníka.
 
-V dialógu výberu modelu odstrániš položku krížikom na jej pravom okraji. V naposledy otvorených sa odstráni iba zo zoznamu; pri lokálnych kópiách sa po potvrdení zmaže uložená kópia, nie model na serveri.
+V dialógu výberu modelu sa lokálne kópie aj naposledy otvorené modely zobrazujú ako **repozitár / model**. Pod názvom je server a pri lokálnej kópii aj dátum a čas aktualizácie bez sekúnd. Krížikom na pravom okraji odstrániš nedávnu položku iba zo zoznamu; pri lokálnych kópiách sa po potvrdení zmaže uložená kópia, nie model na serveri.
+
+V zozname **Lokálne kópie** sa model zobrazí hneď, ako má úplný katalóg. Diagramy ešte nemusia byť stiahnuté; po otvorení kópie Reader doťahuje tie, ktoré chýbajú.
+
+Zoznam repozitárov a modelov môže presahovať okraj dialógu **Open model**. Ak pod poľom nie je dosť miesta v okne aplikácie, otvorí sa nad ním.
+
+Keď je katalóg úplný a všetky diagramy sú uložené, namiesto počítadla a samostatného **Complete catalog** sa zobrazí iba **Complete catalog and diagrams**.
+Tlačidlo **↻** na konci stavového riadka načíta zo servera celý katalóg otvoreného modelu, aj keď si ho otvoril z lokálnej kópie. Už uložené diagramy netreba sťahovať znova.
+
+Ak sa diagram nepodarí stiahnuť alebo uložiť, Reader dokončí ostatné a neúspešné skúša až do úspechu, kým je model otvorený. Odstup medzi pokusmi rastie od 5 sekúnd po minútu. Pod **Retrying** uvidíš po prejdení kurzorom názov diagramu, pokus a poslednú príčinu. V `logs\reader.log` má každý neúspešný pokus technický kód, číslo pokusu a dostupné diagnostické údaje bez názvu modelu či diagramu.
+
+Pri prednačítaní prečíta Reader cez jedno spojenie až osem diagramov. Po dokončení katalógu ukladá ich detaily samostatne bez prepisovania katalógu. Staršie lokálne kópie zostávajú čitateľné. Pri zálohovaní alebo prenose skopíruj celý priečinok `.cache` vrátane podpriečinkov `.parts`.
+
+**Compare** porovná dva rôzne lokálne modely bez pripojenia k serveru. Tu musia mať obe kópie úplný katalóg aj všetky diagramy. Vľavo vyber diagram s rozdielom; červené riadky ukazujú hodnoty A, zelené hodnoty B. Polohy a ohyby čiar sa neporovnávajú, zmeny prepojení áno. Krížik vo výsledku vráti výber s pôvodnou dvojicou. Otvorený model a karty sa nemenia.
+Zoznam rozdielov má rovnaké ikony a filtre typov ako katalóg. Typ môžeš kombinovať s hľadaním podľa názvu aj bez diakritiky a medzier; počty pri typoch zahŕňajú iba diagramy s rozdielom.
+V katalógu, v texte otvoreného diagramu aj v zozname rozdielov nájde `poradieprihlasok` text **Poradie prihlášok** aj **PoradiePrihlášok**. Tlačidlom **×** v poli vymažeš hľadanie bez zmeny filtra typov.
+Na pravom okraji riadka označuje oranžová bodka zmenený diagram, červená odstránený a zelená pridaný. Po prejdení kurzorom na bodku sa zobrazí aj slovný stav.
+Po výbere diagramu sa zobrazia obe lokálne verzie ako diagramy vedľa seba. Červená zvýrazňuje pôvodné prvky alebo hodnoty v A a zelená nové v B. **Text differences** je po výbere diagramu rozbalené a zahŕňa aj zmeny, ktoré nemajú kreslený prvok.
+Posun aj priblíženie v ktoromkoľvek porovnávacom paneli sa prenášajú na druhú stranu. Zmenené riadky majú pod textom aj jemné farebné podfarbenie.
+V SQD pridanie podkroku nezafarbí nezmenený nadradený riadok. Zmenu jeho väzieb stále nájdeš v **Text differences**.
+Pri vložení kroku sa nový riadok zvýrazní celý. Ak sa existujúcim krokom zmení iba číslo, v oboch diagramoch sa zvýrazní iba ich číslo. Platí to aj pri presune vetvy na inú úroveň vnorenia: nezmenené opisy podkrokov zostanú bez zvýraznenia.
+Porovnanie SQD zarovná spoločné kroky vedľa seba. Oproti pridanému kroku nechá medzeru vľavo a oproti odstránenému kroku vpravo, aj keď má opis viac riadkov.
+Ak kópia modelu pridelila krokom nové interné ID, Reader rozpozná rovnaké riadky podľa druhu a textu. Pri opakovaných popisoch zohľadní aj predchádzajúci spoločný krok a poradie výskytu.
+Pri posúvaní veľkých SQD porovnanie vykresľuje riadky po úsekoch podľa viditeľnej oblasti oboch panelov.
+Po výbere diagramu v **Diagram differences** ovládaš plátno rovnako ako v bežnom zobrazení: `Ctrl` + `+` / `-` alebo `Ctrl` + koliesko mení mierku oboch strán, šípky ich posúvajú a so `Shift` je posun rýchlejší. `Shift` + ťahanie z pozadia vyberie popisy na aktívnej strane; `Ctrl+C` ich skopíruje.
+V časti **Diagram links** vidíš iba zmenené, pridané a odstránené väzby. Nezmenené riadky sa nezobrazujú.
 
 Lupa vedľa tlačidiel priblíženia alebo skratka `Ctrl+F` otvorí skrytú vyhľadávaciu lištu a presunie kurzor do jej vstupu. Krížikom vpravo, opätovným stlačením `Ctrl+F`, kliknutím na lupu alebo klávesom Escape vo vstupe lištu skryješ. Skratka funguje aj mimo detailu: prednostne vyberie otvorený diagram pod myšou, potom diagram so zameraným ovládacím prvkom a inak prvý otvorený diagram. Vyhľadanie automaticky vycentruje prvú zhodu a zobrazí jej poradie, napríklad `1 / 8`.
 
@@ -91,6 +118,12 @@ Ponuka diagramu v zozname obsahuje obľúbené položky a **Open in** pre otvore
 
 Pravé kliknutie na prvok diagramu ponúka **Copy** pre skopírovanie jeho celého textu. Na atribúte CLD je aj **Copy attribute name**, ktorá kopíruje iba názov bez typu a príznakov. Pri odkazoch SQD sa Copy zobrazí okamžite; počas načítania cieľov je pod ním indikátor a potom odkazy na súvisiace SQD alebo CLD. Pravé kliknutie nerozbaľuje panel detailu.
 
+Ak uložené väzby SQD neurčujú poradie všetkých krokov, Reader zobrazí overenú postupnosť a pod ňou samostatnú časť **Steps without verified order**. Tieto kroky zachová aj s naviazanými správami, ale nepridelí im vymyslené poradové čísla.
+
+V SQD sa stĺpec **Description** prispôsobuje dĺžke opisov a čísel krokov. Účastníci a ich správy začínajú napravo od opisov; dlhý odkaz sa zalomí v texte kroku.
+Vnorené kroky sú odsadené bez vodiacich čiar. Kliknutím na riadok s podkrokmi sa zobrazí jedna modrá zvislá čiara po jeho posledný podkrok. Kliknutie na pozadie alebo `Esc` ju skryje.
+Popis správy začína v strede šípky a pokračuje doprava bez ohľadu na smer šípky.
+
 V strome **Relationships** sú objekty usporiadané podľa modelových oblastí. Kliknutím na názov položky rozbalíš jej konár s vnorenými položkami a prepojeniami; šípkou môžeš konár rozbaliť alebo zbaliť. Diagramové položky vrátane CLD a SQD sa ďalej nerozvetvujú — kliknutím sa otvoria ako bežné diagramy.
 
 Väzby požiadaviek zachovávajú smer: **Dependent Requirements** obsahuje požiadavky závislé od aktuálnej požiadavky; opačný smer je označený **Dependee Requirements**.
@@ -106,6 +139,8 @@ Dlhé atribúty a podpisy operácií sa zalomia bez skrátenia textu. Odsadený 
 Vpravo hore v CLD môžeš vypnúť **Zobraziť operácie**. Triedy aj spojnice sa hneď prekreslia bez načítania modelu. Reader si poslednú voľbu zapamätá pre ďalšie otvorené CLD aj po obnovení stránky. Pri porovnávaní prepnutie nezmení už zobrazený diagram v inom okne.
 
 Ťahaním pozadia posunieš diagram, ťahaním po texte označíš text a krátkym kliknutím na atribút otvoríš jeho detail. **Shift + ťahanie z pozadia** vyberie viac riadkov rámikom; skopíruješ ich cez **Ctrl+C**. Ikonka ⓘ v hornej hlavičke vľavo od výberu rozloženia diagramov obsahuje spoločný prehľad ovládania myšou aj klávesnicou vrátane **Ctrl + koliesko**, **Ctrl + / −**, šípok a vyhľadávania; nápoveda sa zobrazí pri prejdení myšou alebo zameraní klávesnicou. Pri presune myši do nápovedy zostáva otvorená.
+
+Pravým kliknutím kdekoľvek na diagrame otvoríš ponuku. Posledná položka **Print** otvorí tlačový dialóg pre celý vybraný diagram, aj keď je práve priblížený. Diagram sa zarovná k hornému okraju tlačovej oblasti a vytlačí sa vo svetlej téme bez zmeny témy aplikácie.
 
 Ovládanie je spoločné pre všetky typy diagramov vrátane BPMN a use case: koliesko posúva diagram aj nad prvkom alebo textom, **Shift + koliesko** posúva vodorovne a **Ctrl + koliesko** približuje alebo odďaľuje. Ťahanie pozadia, označovanie textu a rámikový výber fungujú rovnako vo všetkých typoch; dvojklik na text neotvorí detail namiesto jeho označenia.
 
@@ -133,7 +168,7 @@ Markdown export zachováva násobnosti v textovom zozname asociácií aj v Merma
 
 **Bez siete:** V dialógu **Vybrať model → Lokálne kópie** otvor uložený model. Kópia v priečinku `.cache` nie je úplnou zálohou: bez siete otvoríš len diagramy a detaily, ktoré už Reader uložil. Jej umiestnenie závisí od spôsobu inštalácie opísaného vyššie.
 
-**Export:** Klikni na **Export modelu do .md**, ponechaj predvolený priečinok `exports` alebo vyber vlastný a klikni na **Spustiť export**. Reader nechaj spustený a pripojený k serveru: export číta celý model aj pri otvorenej lokálnej kópii. Hotovú dokumentáciu otvor cez `index.md`.
+**Export:** Klikni na **Export modelu do .md**, ponechaj predvolený priečinok `exports` alebo vyber vlastný a klikni na **Spustiť export**. Export použije už stiahnuté diagramy otvoreného modelu a zo servera dočíta iba chýbajúce alebo neúplné detaily. Pripojenie je stále potrebné na overenie zoznamu diagramov a doplnenie odkazovaných objektov. Hotovú dokumentáciu otvor cez `index.md`.
 
 ## Zo zdrojov
 

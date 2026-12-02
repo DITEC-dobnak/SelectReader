@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## v1.6.0 - 2.12.2026
 
-- Closing the last desktop window now shuts down Reader even if Edge fails to notify it that the window closed.
+- Added side-by-side comparison of local models.
+- Added diagram printing.
+- Local copies now download diagrams in the background for faster browsing and offline comparison.
+- Improved sequence diagram readability.
+- Fixed Select Reader processes remaining active after the last window closed.
 
 ## v1.5.1 - 2.12.2026
 

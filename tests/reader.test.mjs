@@ -7,6 +7,45 @@ import { Cache, identity, normalize, search, validateId, validateSelection } fro
 import { Diagram, geometry, numbers } from '../web/diagram.mjs';
 import { runInNewContext } from 'node:vm';
 
+test('model history shows repository/model and only dates the local copy, to the minute', async () => {
+  const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
+  const button = runInNewContext(
+    source.slice(source.indexOf('function formatTime('),source.indexOf('function favoriteKey(')) +
+    source.slice(source.indexOf('function modelHistoryButton('),source.indexOf('async function refreshHistory(')) +
+    '\nmodelHistoryButton;', {document:{createElement:tag=>({tag,append(...children){this.children=children;}})}});
+  const selection = {repository:'Repo',model:'Model',server:'host'};
+  for (const [timestamp,description] of [[undefined,'host'],['2026-12-02T18:42:59','host · 2.12.2026, 18:42']]) {
+    const [title,subtitle] = button(selection,timestamp).children;
+    assert.equal(title.tag,'strong');
+    assert.equal(title.textContent,'Repo / Model');
+    assert.equal(subtitle.tag,'small');
+    assert.equal(subtitle.textContent,description);
+  }
+});
+
+test('Print opens a light copy at full diagram bounds without changing the zoomed dark view', async () => {
+  const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
+  const live = {viewBox:'50 60 100 80'}, copy = {setAttribute(key,value){this[key]=value;},querySelectorAll:()=>[]};
+  const doc = {documentElement:{dataset:{}}, body:{append(svg){assert.equal(svg,copy);}},
+    importNode(svg,deep){assert.equal(svg,live);assert.equal(deep,true);return copy;},
+    createElement:()=>({}),head:{append(link){link.onload();}}};
+  const screen = {title:'Reader',documentElement:{dataset:{theme:'dark'}}};
+  let printed = false;
+  const preview = {document:doc,addEventListener(){},print(){
+    assert.equal(doc.documentElement.dataset.theme,'light');
+    assert.equal(copy.viewBox,'0 0 800 600');
+    assert.equal(copy.preserveAspectRatio,'xMidYMin meet');
+    printed = true;
+  },close(){}};
+  const print = runInNewContext(source.slice(source.indexOf('async function printDiagram('),
+    source.indexOf('function bindElementMenu('))+'\nprintDiagram;',
+    {document:screen,window:{open:()=>preview},location:{href:'http://localhost/'},URL});
+  await print({svg:live,initial:[0,0,800,600],container:{closest:()=>null}});
+  assert.ok(printed);
+  assert.equal(live.viewBox,'50 60 100 80');
+  assert.equal(screen.documentElement.dataset.theme,'dark');
+});
+
 test('update notice downloads the advertised setup and opens its exact release without cancelling the download', async () => {
   const [source, html] = await Promise.all([
     readFile(new URL('../web/app.mjs', import.meta.url), 'utf8'),
@@ -118,7 +157,7 @@ test('connection lines and captions highlight together, switch cleanly, and clea
     const classes = new Set();
     const node = {classList:{add:name=>classes.add(name),remove:name=>classes.delete(name),contains:name=>classes.has(name)},
       getAttribute:name=>name==='data-connection' ? id : null,
-      closest:selector=>selector==='.uml-association,[data-connection]' || selector==='text' && text ? node : null};
+      closest:selector=>selector.split(',').includes('[data-connection]') || selector==='text' && text ? node : null};
     return node;
   };
   const line = element('first'), arrow = element('first'), caption = element('first',true), hit = element('first');
@@ -250,6 +289,21 @@ test('background drag pans by default, Shift selects rows, and text keeps native
   }
 });
 
+test('focused canvas handles keyboard zoom in both linked comparison panes', t => {
+  const {view,containerHandlers}=interactiveDiagram(t);
+  const other={svg:{setAttribute(){}}};
+  view.linkedView=other;
+  view.box=[0,0,800,400];
+  view.update=Diagram.prototype.update;
+  let prevented=0;
+  for(const [key,code,width] of [['+','Equal',640],['-','Minus',800],['Add','NumpadAdd',640],['Subtract','NumpadSubtract',800]]) {
+    containerHandlers.get('keydown')({key,code,ctrlKey:true,preventDefault(){prevented++;}});
+    assert.equal(view.box[2],width);
+    assert.deepEqual(other.box,view.box);
+  }
+  assert.equal(prevented,4);
+});
+
 test('diagram arrows pan in screen pixels and Shift accelerates without stealing modified shortcuts', t => {
   const handlers=new Map();
   const svg={setAttribute(){},addEventListener(){},getBoundingClientRect:()=>({width:400,height:200})};
@@ -318,6 +372,9 @@ test('a compact query finds adjacent words in a diagram name without joining sep
   const other = { ...diagram, id: 'e', name: 'Export', path: 'Rozhodnutí' };
   const entries = new Map([[diagram.id, diagram], [other.id, other]]);
   assert.deepEqual(search(entries, new Map(), { kind: 'diagrams', query: 'exportrozhodnuti' }).items, [diagram]);
+  const item={id:'i',name:'Poradie prihlášok',type:'Class'};
+  entries.set(item.id,item);
+  assert.deepEqual(search(entries,new Map(),{kind:'dictionary',query:'PORADIEPRIHLASOK'}).items,[item]);
 });
 
 test('diagram filtering matches names, not the shared model path or loaded properties', () => {
@@ -349,12 +406,40 @@ test('cache persists complete and partial copies atomically and reports corrupti
     const data = { version: 1, selection, entries: [first], details: [], complete: false, updatedAt: new Date().toISOString() };
     await Promise.all([cache.save(data), cache.save({ ...data, complete: true, entries: [first, second] })]);
     assert.equal((await cache.load(selection)).entries.length, 2);
+    assert.deepEqual((await cache.history()).map(copy => copy.selection), [selection]);
+    const savedDiagram = [first.id, { diagram: { symbols: [] } }];
+    await cache.save({ ...data, details: [savedDiagram] });
+    assert.deepEqual(await cache.history(), []);
+    await cache.save({ ...data, complete: true, entries: [first, second], details: [savedDiagram] });
     assert.equal((await cache.history())[0].complete, true);
-    assert.equal(JSON.parse(await readFile(cache.filename(selection), 'utf8')).version, 1);
+    assert.equal(JSON.parse(await readFile(cache.filename(selection), 'utf8')).version, 2);
     await writeFile(cache.filename(selection), '{bad', 'utf8');
     await assert.rejects(cache.load(selection), /Cannot load the local copy/);
     await assert.rejects(cache.history());
   } finally { await rm(directory, { recursive: true }); }
+});
+
+test('individual diagram writes survive restart without changing the catalog or another diagram', async t => {
+  const directory=await mkdtemp(path.join(tmpdir(),'reader-save-batch-'));
+  t.after(()=>rm(directory,{recursive:true}));
+  const cache=new Cache(directory);
+  const data={version:1,selection,entries:[first],details:[],complete:true};
+  for(const legacy of [true,false]){
+    if(legacy){await writeFile(cache.filename(selection),JSON.stringify(data)); await cache.load(selection);}
+    else await cache.save(data);
+    const catalog=await readFile(cache.filename(selection),'utf8'),detail={diagram:{symbols:[]}};
+    await cache.saveDetail(selection,first.id,detail,[second],'2026-01-01');
+    const dir=cache.parts(cache.filename(selection),JSON.parse(catalog).generation??'legacy');
+    const part=await readFile(path.join(dir,cache.partName(first.id)),'utf8');
+    await cache.saveDetail(selection,second.id,{attributes:{}},[],'2026-01-02');
+    assert.equal(await readFile(cache.filename(selection),'utf8'),catalog);
+    assert.equal(await readFile(path.join(dir,cache.partName(first.id)),'utf8'),part);
+    const copy=await new Cache(directory).load(selection);
+    assert.deepEqual(copy.entries,[first,second]);
+    assert.deepEqual(new Map(copy.details).get(first.id),detail);
+    assert.equal(copy.updatedAt,'2026-01-02');
+    assert.equal((await cache.history())[0].comparable,true);
+  }
 });
 
 test('diagram geometry preserves coordinates and rejects missing positions rather than inventing layout', () => {

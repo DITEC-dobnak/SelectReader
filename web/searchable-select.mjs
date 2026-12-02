@@ -13,6 +13,7 @@ export function searchableSelect(select) {
   const list = document.createElement('span');
   list.id = `${select.id}-options`;
   list.className = 'select-options';
+  list.popover = 'manual';
   list.setAttribute('role', 'listbox');
   list.setAttribute('aria-label', select.labels[0]?.textContent.trim() ?? '');
   input.setAttribute('aria-controls', list.id);
@@ -22,7 +23,22 @@ export function searchableSelect(select) {
   select.required = false;
   let matches = [], active = -1;
 
+  function position() {
+    if (list.hidden) return;
+    const rect = input.getBoundingClientRect();
+    const above = Math.max(0, rect.top - 4);
+    const below = Math.max(0, document.documentElement.clientHeight - rect.bottom - 4);
+    const up = below < Math.min(220, list.scrollHeight + 2) && above > below;
+    Object.assign(list.style, {
+      left: `${rect.left}px`, width: `${rect.width}px`,
+      top: up ? 'auto' : `${rect.bottom}px`,
+      bottom: up ? `${document.documentElement.clientHeight - rect.top}px` : 'auto',
+      maxHeight: `${Math.min(220, up ? above : below)}px`,
+    });
+  }
+
   function close() {
+    list.hidePopover();
     list.hidden = true;
     input.setAttribute('aria-expanded', 'false');
     input.removeAttribute('aria-activedescendant');
@@ -73,6 +89,8 @@ export function searchableSelect(select) {
       list.append(empty);
     }
     list.hidden = false;
+    list.showPopover();
+    position();
     input.setAttribute('aria-expanded', 'true');
     highlight(matches.length ? Math.max(0, matches.findIndex(option => option.value === select.value)) : -1);
   }
@@ -102,6 +120,8 @@ export function searchableSelect(select) {
     }
   });
   select.closest('dialog')?.addEventListener('close', close);
+  select.closest('dialog')?.addEventListener('scroll', position);
+  document.defaultView.addEventListener('resize', position);
 
   function refresh() {
     input.disabled = select.disabled;

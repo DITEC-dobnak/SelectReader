@@ -4,11 +4,11 @@ const NS = 'http://www.w3.org/2000/svg';
 const normalized = text => String(text ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
 export function textMatches(text, query) {
-  const needle = normalized(query).trim();
+  const needle = normalized(query).replace(/\s+/g, '');
   if (!needle) return [];
   let value = '', offsets = [], ends = [], index = 0;
   for (const character of text) {
-    const part = normalized(character);
+    const part = /\s/u.test(character) ? '' : normalized(character);
     value += part;
     for (let i = 0; i < part.length; i++) {
       offsets.push(index);
@@ -677,6 +677,7 @@ export class Diagram {
       event.preventDefault();
     });
     container.addEventListener('keydown', event => {
+      if (this.handleZoomKey(event)) return;
       if (event.key === 'Escape') { this.clearLabels(); this.traceAssociation(null); }
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || !this.box) return;
       const direction = {ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key];
@@ -753,12 +754,12 @@ export class Diagram {
     this.svg.addEventListener('pointercancel', endDrag);
     this.svg.addEventListener('keydown', event => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
-      const edge = event.target.closest('.uml-association,[data-connection]');
+      const edge = event.target.closest('.uml-association,[data-connection],.uml-sequence-note');
       if (edge) { event.preventDefault(); this.traceAssociation(edge); }
     }, true);
     this.svg.addEventListener('click', event => {
       if (panned || event.button !== 0 || (event.target.closest('text') && !document.getSelection().isCollapsed)) return;
-      this.traceAssociation(event.target.closest('.uml-association,[data-connection]'));
+      this.traceAssociation(event.target.closest('.uml-association,[data-connection],.uml-sequence-note'));
       const target = event.target.closest('[data-target]');
       if (!target) return;
       if (event.detail && event.target.closest('text')) {
@@ -802,7 +803,8 @@ export class Diagram {
     }
     this.selectedLabels = labels;
   }
-  render(data) {
+  render(data, sequenceLayout, comparison=false) {
+    this.sequenceChunks=null;
     clearTimeout(this.pendingTextClick);
     this.traceAssociation(null);
     this.clearLabels();
@@ -818,7 +820,7 @@ export class Diagram {
     const state = !data.uml && data.symbols.some(symbol=>symbol.nativeClass?.startsWith('_Ent2_SD'));
     this.svg.classList.toggle('select-state',state);
     if (data.uml) {
-      const rendered = renderUml(this.svg, data.uml, this.onOpen, { detailedSteps: true, symbols: data.symbols,
+      const rendered = renderUml(this.svg, data.uml, this.onOpen, { detailedSteps: true, sequenceLayout, comparison, symbols: data.symbols,
         showAssociatedAttributes: this.showAssociatedAttributes, showOperations: this.showOperations });
       const [left, top, docWidth, docHeight] = rendered.box;
       const leftGutter = 24;
@@ -833,6 +835,7 @@ export class Diagram {
         this.update();
       } else this.fit();
       this.notice.textContent = rendered.notice;
+      this.sequenceChunks=rendered.chunks;
       return;
     }
     const bpmn = data.symbols.some(symbol => symbol.nativeClass?.startsWith('_Ent2_BPMN'));
@@ -911,6 +914,7 @@ export class Diagram {
       const label = symbol.table?.name || fields['Dictionary Item Name'] || fields.Text || descriptionText(fields.Description) ||
         (fields.Name?.includes('::') ? '' : fields.Name) || type;
       const group = svgElement('g', { class: 'symbol', 'aria-label': label });
+      group.dataset.symbolId=symbol.id;
       group.dataset.text = normalized(label);
       group.dataset.copyText = label;
       if (symbol.target) {
@@ -1057,13 +1061,24 @@ export class Diagram {
     else if (symbols.some(symbol=>symbol.nativeClass === '_Ent2_TRDView' && !symbol.table))
       this.notice.textContent += `${this.notice.textContent ? ' ' : ''}This saved copy lacks database view columns. Refresh the diagram to load them from the model.`;
   }
+  updateChunks(box,visibleHeight) {
+    for(const chunk of this.sequenceChunks??[]) {
+      const outside=chunk.bottom<box[1]-160 || chunk.top>box[1]+visibleHeight+160;
+      if(outside!==Boolean(chunk.outside)) {
+        chunk.node.classList.toggle('outside-view',outside);
+        chunk.outside=outside;
+      }
+    }
+  }
   update() {
     if (!this.box) return;
+    let visibleBoxHeight=this.box[3];
     if (this.data?.uml) {
       const { left: screenLeft, top: screenTop, width, height } = this.svg.getBoundingClientRect();
       if (width > 0 && height > 0) {
-        const [left, top, docWidth, docHeight] = this.initial;
+        const [left, top, docWidth, docHeight] = this.sharedBounds ?? this.initial;
         const scale = Math.max(this.box[2] / width, this.box[3] / height);
+        visibleBoxHeight=height*scale;
         const divider = this.inspectorDivider?.getBoundingClientRect();
         const bottom = this.container?.parentElement?.dataset.dock === 'bottom';
         const visibleWidth = !bottom && divider?.width ? Math.max(0, Math.min(width, divider.left - screenLeft)) : width;
@@ -1075,6 +1090,12 @@ export class Diagram {
       }
     }
     this.svg.setAttribute('viewBox', this.box.join(' '));
+    if(this.sequenceChunks?.length)this.updateChunks(this.box,visibleBoxHeight);
+    if (this.linkedView) {
+      this.linkedView.box = [...this.box];
+      this.linkedView.svg.setAttribute('viewBox', this.box.join(' '));
+      if(this.linkedView.sequenceChunks?.length)this.linkedView.updateChunks(this.box,visibleBoxHeight);
+    }
   }
   pan(dx,dy) {
     if (!this.box) return;
@@ -1102,6 +1123,15 @@ export class Diagram {
       }
     }
     this.update();
+  }
+  handleZoomKey(event) {
+    if (!this.box || !event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented) return false;
+    const zoomIn = ['+', '='].includes(event.key) || event.code === 'NumpadAdd';
+    const zoomOut = event.key === '-' || event.code === 'NumpadSubtract';
+    if (!zoomIn && !zoomOut) return false;
+    event.preventDefault();
+    this.zoom(zoomIn ? 1/1.25 : 1.25);
+    return true;
   }
   zoom(factor, clientX, clientY) {
     if (!this.box || !this.initial) return;

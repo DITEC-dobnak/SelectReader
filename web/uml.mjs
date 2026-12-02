@@ -493,27 +493,109 @@ export function classLayout(data, measure = value => String(value).length * 9, s
 }
 
 export function sequenceLayout(data, { detailedSteps = false } = {}) {
+  const sourceRows = [...data.rows,...(data.unplaced ?? [])];
+  const descriptionX = Math.max(112, ...sourceRows.map(row => 26 + (row.number?.length ?? 0) * 7));
+  let descriptionWidth = 550;
+  for (const row of sourceRows) {
+    if (descriptionWidth >= 1200) break;
+    if (row.kind !== 'note') continue;
+    for (const line of String(row.text).split(/\r?\n/))
+      descriptionWidth = Math.min(1200, Math.max(descriptionWidth, line.length * 6.4 + Math.min(row.depth ?? 0,10)*18));
+  }
+  const laneStart = descriptionX + descriptionWidth + 40;
   const first = data.participants[0]?.x ?? 0;
-  const position = value => 700 + (value - first) * .3;
+  const position = value => laneStart + (value - first) * .3;
   const participants = data.participants.map((participant, index) => ({ ...participant,
-    x: Number.isFinite(participant.x) ? position(participant.x) : 700 + index * 160 }));
+    x: Number.isFinite(participant.x) ? position(participant.x) : laneStart + index * 160 }));
   const boundaries = (data.boundaries ?? []).map(position);
   let y = 96, step, stepY;
-  const rows = data.rows.map(row => {
+  const rows = sourceRows.map((row,index) => {
+    const startsUnplaced = index === data.rows.length;
+    if (startsUnplaced) { y += 36; step = undefined; }
     const indent = Math.min(row.depth ?? 0, 10) * 18;
     const label = row.kind === 'probe' ? `↗ ${row.label.replace(/^«probe»\s*/, '')}` : row.label;
-    let labelLines = lines(row.kind === 'note' ? row.text : label, row.kind === 'note' ? Math.floor((550 - indent) / 6.4) : 72);
+    const columns = Math.floor((descriptionWidth - indent) / 6.4);
+    let labelLines = lines(row.kind === 'note' ? row.text : label, row.kind === 'note' ? columns : 72);
+    if (row.kind === 'note') labelLines = labelLines.flatMap(line => {
+      const parts = [];
+      for (let i=0; i<line.length; i+=columns) parts.push(line.slice(i,i+columns));
+      return parts.length ? parts : [''];
+    });
     if (row.kind === 'note' && !detailedSteps && labelLines.length > 3) labelLines = [...labelLines.slice(0, 2), '… full text in step details'];
     const height = Math.max(19, labelLines.length * 15 + (row.kind === 'note' ? 4 : 12));
     const shared = row.kind !== 'note' && row.stepId && row.stepId === step;
     const top = shared ? stepY : y;
-    const result = { ...row, indent, y: top, height, lines: labelLines };
+    const result = { ...row, startsUnplaced, indent, y: top, height, lines: labelLines };
     if (row.kind === 'note') { step = row.stepId; stepY = y; }
     if (shared) stepY += height;
     y = Math.max(y, top + height);
     return result;
   });
-  return { participants, rows, boundaries, width: Math.max(800, ...participants.map(p => p.x + 185), ...boundaries.map(x => x + 20)), height: y + 40 };
+  sequenceGuides(rows);
+  return { participants, rows, boundaries, descriptionX, width: Math.max(800, laneStart, ...participants.map(p => p.x + 185), ...boundaries.map(x => x + 20)), height: y + 40 };
+}
+
+function sequenceGuides(rows) {
+  // Close each branch at the last description in its subtree, not at an attached message.
+  const ancestors = [];
+  let lastNote;
+  for (const row of [...rows, null]) {
+    if (row && row.kind !== 'note' && !row.startsUnplaced) continue;
+    while (ancestors.length && (!row || row.startsUnplaced || (ancestors.at(-1).depth ?? 0) >= (row.depth ?? 0))) {
+      const parent = ancestors.pop();
+      if (parent !== lastNote) parent.guideEnd = lastNote.y + (lastNote.lines.length-1)*15 + 2;
+    }
+    if (row?.kind === 'note') { ancestors.push(row); lastNote = row; }
+  }
+}
+
+export function comparisonSequenceLayouts(left,right,aliases=[]) {
+  const layouts=[left,right].map(data=>sequenceLayout(data,{detailedSteps:true}));
+  const [a,b]=layouts.map(layout=>{
+    const blocks=[];
+    for(const row of layout.rows) {
+      let block=blocks.at(-1);
+      if(!block || row.startsUnplaced || row.kind==='note' || !row.stepId || block.id!==row.stepId) {
+        block={id:row.id,y:row.y,height:0,heading:row.startsUnplaced?36:0,rows:[]};
+        blocks.push(block);
+      }
+      block.rows.push(row);
+      block.height=Math.max(block.height,row.y-block.y+row.height);
+    }
+    return blocks;
+  });
+  // Stable step identities make an increasing subsequence of right-side indices
+  // the longest set of matches that preserves both diagrams' stored order.
+  const alias=new Map(aliases), positions=new Map(b.map((block,i)=>[block.id,i]));
+  const tails=[], previous=[];
+  const rightIndex=i=>positions.get(alias.get(a[i].id)??a[i].id);
+  for(let i=0;i<a.length;i++) {
+    const j=rightIndex(i);
+    if(j===undefined)continue;
+    let lo=0, hi=tails.length;
+    while(lo<hi) {
+      const mid=(lo+hi)>>>1;
+      if(rightIndex(tails[mid])<j)lo=mid+1; else hi=mid;
+    }
+    previous[i]=lo?tails[lo-1]:-1;
+    tails[lo]=i;
+  }
+  const matches=[];
+  for(let i=tails.at(-1);i>=0;i=previous[i])matches.push([i,rightIndex(i)]);
+  matches.reverse().push([a.length,b.length]);
+  let y=96, i=0, j=0;
+  const place=(...blocks)=>{
+    y+=Math.max(...blocks.map(block=>block.heading));
+    for(const block of blocks)for(const row of block.rows)row.y+=y-block.y;
+    y+=Math.max(...blocks.map(block=>block.height));
+  };
+  for(const [ai,bj] of matches) {
+    while(i<ai)place(a[i++]);
+    while(j<bj)place(b[j++]);
+    if(i<a.length)place(a[i++],b[j++]);
+  }
+  for(const layout of layouts){ layout.height=y+40; sequenceGuides(layout.rows); }
+  return layouts;
 }
 
 function memberLabel(member, operation, signature) {
@@ -877,6 +959,7 @@ function classDiagram(svg, data, onOpen, symbols) {
     const group = element('g', { class: 'symbol uml-association',role:'button',tabindex:0,
       'aria-label':[ends[0].name,edge.label,ends[1].name].filter(Boolean).join(' → ') });
     if (edge.type === 'association') associations.set(edge.id,{group,path});
+    group.dataset.symbolId=edge.id;
     group.dataset.text = normalize([edge.label, ...(edge.ends ?? []).map(end => `${end.name} ${end.multiplicity}`)].join(' '));
     interactive(group, edge.target, onOpen);
     group.append(element('path', { class:'association-line', d: crossingPath(path,used.slice(0,previous)),
@@ -1011,6 +1094,7 @@ function classDiagram(svg, data, onOpen, symbols) {
   }
   for (const node of layout.nodes) {
     const group = element('g', { class: 'symbol uml-class', 'aria-label': node.name });
+    group.dataset.symbolId=node.id;
     group.dataset.copyText = [node.stereotype && `«${node.stereotype}»`,node.name,
       ...node.attributes.map(member=>memberLabel(member,false,node.signature)),
       ...node.operations.map(member=>memberLabel(member,true,node.signature))].filter(Boolean).join('\n');
@@ -1086,7 +1170,7 @@ function stereotypePalette(stereotype) {
 }
 
 function sequenceDiagram(svg, data, onOpen, options) {
-  const layout = sequenceLayout(data, options), positions = new Map(layout.participants.map(participant => [participant.id, participant.x]));
+  const layout = options.sequenceLayout ?? sequenceLayout(data, options), positions = new Map(layout.participants.map(participant => [participant.id, participant.x]));
   const defs = element('defs');
   const marker = element('marker', { id: 'uml-message-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' });
   marker.append(element('path', { d: 'M 0 0 L 10 5 L 0 10 Z', fill: '#111' }));
@@ -1104,8 +1188,8 @@ function sequenceDiagram(svg, data, onOpen, options) {
   svg.append(defs);
   const heading = text(svg, data.title ?? '', 12, 19, { 'text-anchor': 'start', 'text-decoration': 'underline', 'font-weight': 'bold' });
   interactive(heading, { id: 'current' }, onOpen, 'callers');
-  svg.append(element('rect', { x: 112, y: 58, width: 76, height: 18, fill: 'white', stroke: '#222' }));
-  text(svg, 'Description', 150, 72, { 'font-size': 12 });
+  svg.append(element('rect', { x: layout.descriptionX, y: 58, width: 76, height: 18, fill: 'white', stroke: '#222' }));
+  text(svg, 'Description', layout.descriptionX + 38, 72, { 'font-size': 12 });
   for (const x of layout.boundaries)
     svg.append(element('line', { x1: x, x2: x, y1: 76, y2: layout.height, stroke: '#555', 'stroke-dasharray': '16 7' }));
   for (const [index, participant] of layout.participants.entries()) {
@@ -1116,9 +1200,10 @@ function sequenceDiagram(svg, data, onOpen, options) {
     }
     const group = element('g', { class: 'symbol uml-lifeline', 'aria-label': participant.name });
     group.dataset.text = normalize(participant.name);
+    group.dataset.symbolId=participant.id;
     interactive(group, participant.target, onOpen, participant.target?.nativeClass === '_Ent2_Class' ? 'class' : undefined);
     const labels = [...[participant.stereotype, ...(participant.custom ?? [])].filter(Boolean).map(s => `«${s}»`),
-      ...(participant.instance ? [participant.instance] : []), `:${participant.name}`];
+      ...(participant.instance ? [participant.instance] : []), `:${participant.target?.name ?? participant.name}`];
     group.dataset.copyText = labels.join('\n');
     const gap = Math.min(participant.x - (layout.participants[index - 1]?.x ?? -Infinity),
       (layout.participants[index + 1]?.x ?? Infinity) - participant.x);
@@ -1132,8 +1217,23 @@ function sequenceDiagram(svg, data, onOpen, options) {
       ...(line.length * 6.5 > width - 4 ? { textLength: width - 4, lengthAdjust: 'spacingAndGlyphs' } : {}) }));
     svg.append(group);
   }
+  const chunks=[];
+  let layer=svg;
   for (const [rowIndex,row] of layout.rows.entries()) {
+    if(options.comparison && layout.rows.length>100) {
+      if(!chunks.length || row.y-chunks.at(-1).top>=640) {
+        layer=element('g',{class:'sequence-chunk'});
+        svg.append(layer);
+        chunks.push({node:layer,top:row.y-40,bottom:row.y});
+      }
+      const chunk=chunks.at(-1);
+      chunk.bottom=Math.max(chunk.bottom,row.y+row.height+32);
+    }
+    if (row.startsUnplaced)
+      text(layer, `Steps without verified order (${data.unplacedCount})`, 12, row.y - 22,
+        { 'text-anchor': 'start', 'font-size': 14, 'font-weight': 'bold' });
     const group = element('g', { class: `symbol uml-sequence-${row.kind}` });
+    group.dataset.symbolId=row.id;
     if (row.kind !== 'note') {
       group.setAttribute('data-connection',`sequence-${row.id ?? rowIndex}`);
       group.setAttribute('role','button');
@@ -1147,10 +1247,8 @@ function sequenceDiagram(svg, data, onOpen, options) {
       const title = element('title');
       title.textContent = row.text;
       group.append(title);
-      const x = 112 + row.indent;
-      text(group, row.number ?? '', 12, row.y, { 'text-anchor': 'start', 'font-size': 12 });
-      for (let offset = 18; offset <= row.indent; offset += 18)
-        group.append(element('line', { x1: 102 + offset, x2: 102 + offset, y1: row.y - 12, y2: row.y + (row.lines.length-1)*15 + 2, stroke: '#333' }));
+      const x = layout.descriptionX + row.indent;
+      text(group, row.number ?? '', 12, row.y, { class: 'sequence-step-number', 'text-anchor': 'start', 'font-size': 12 });
       row.lines.forEach((line, index) => text(group, line, x, row.y + index * 15, { 'text-anchor': 'start', 'font-size': 12 }));
     } else if (row.kind === 'probe') {
       const x = positions.get(row.participant);
@@ -1174,12 +1272,20 @@ function sequenceDiagram(svg, data, onOpen, options) {
         ? element('polyline',{points:`${source},${row.y} ${source+90},${row.y} ${source+90},${row.y+28} ${source},${row.y+28}`,class:'connection-hit','aria-hidden':'true'})
         : element('line',{x1:source,y1:row.y,x2:destination,y2:row.y,class:'connection-hit','aria-hidden':'true'}));
       if (!row.event) group.append(element('rect', { x: destination - 3, y: row.y, width: 6, height: 10, fill: '#ccc', stroke: '#222' }));
-      row.lines.forEach((line, index) => text(group, line,
-        (source + destination) / 2, row.y + 13 + index * 15, { 'font-size': 12 }));
+      const captionX = source === destination ? source + 45 : (source + destination) / 2;
+      row.lines.forEach((line, index) => {
+        text(group, line, captionX, row.y + 13 + index * 15, { 'font-size': 12, 'text-anchor': 'start' });
+        layout.width = Math.max(layout.width, captionX + line.length * 8 + 12);
+      });
     }
-    svg.append(group);
+    layer.append(group);
+    if (row.guideEnd !== undefined) {
+      const x = layout.descriptionX + Math.min(row.indent + 18, 180) - 10;
+      layer.append(element('line', { class: 'sequence-branch-guide', x1:x, x2:x,
+        y1:row.y + row.height - 12, y2:row.guideEnd, 'aria-hidden':'true' }));
+    }
   }
-  return { box: [0, 0, layout.width, layout.height],
+  return { box: [0, 0, layout.width, layout.height], chunks,
     notice: '' };
 }
 

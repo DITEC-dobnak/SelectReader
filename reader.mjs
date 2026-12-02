@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, readdir, unlink, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, readdir, unlink, writeFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 export function normalize(value) {
@@ -17,18 +17,24 @@ export function isDiagram(type) {
   return /\bdiagram\b/i.test(type);
 }
 
+export function readyToCompare(copy) {
+  if (copy?.complete !== true) return false;
+  const details=new Map(copy.details);
+  return copy.entries.every(e=>!isDiagram(e.type) || Array.isArray(details.get(e.id)?.diagram?.symbols));
+}
+
 const textIndex = new WeakMap();
 
 function searchableName(entry) {
-  return normalize([entry.name, ...(isDiagram(entry.type) ? [entry.name.replace(/\s+/g, '')] : [])].join('\n'));
+  return normalize(entry.name).replace(/\s+/g, '');
 }
 
 export function searchable(entry, detail) {
   const cached = textIndex.get(entry);
   if (cached && cached.detail === detail) return cached.text;
-  const text = normalize([searchableName(entry), entry.path, entry.type,
+  const text = [entry.name, entry.path, entry.type,
     ...Object.values(detail?.attributes ?? {}),
-  ].join('\n'));
+  ].map(value=>normalize(value).replace(/\s+/g, '')).join('\n');
   textIndex.set(entry, { detail, text });
   return text;
 }
@@ -54,45 +60,119 @@ export class Cache {
   constructor(directory) {
     this.directory = directory;
     this.writes = Promise.resolve();
+    this.generations = new Map();
   }
   filename(selection) { return path.join(this.directory, `${identity(selection)}.json`); }
-  remove(selection) {
-    const operation = this.writes.then(() => unlink(this.filename(selection)));
+  enqueue(action) {
+    const operation = this.writes.then(action);
     this.writes = operation.catch(() => {});
     return operation;
   }
-  async load(selection) {
+  parts(file, generation) {
+    if(generation!=='legacy' && !/^[0-9a-f-]{36}$/.test(generation)) throw new Error('Invalid local copy generation.');
+    return path.join(`${file}.parts`,generation);
+  }
+  partName(id) { return createHash('sha256').update(id).digest('hex')+'.json'; }
+  async writePart(dir,id,detail,extra,updatedAt) {
+    const file=path.join(dir,this.partName(id));
+    await writeFile(file+'.tmp',JSON.stringify({id,detail,extra,updatedAt}),{mode:0o600});
+    await rename(file+'.tmp',file);
+  }
+  remove(selection) {
+    const file=this.filename(selection);
+    return this.enqueue(async()=>{
+      await unlink(file);
+      this.generations.delete(file);
+      await rm(file+'.parts',{recursive:true,force:true});
+    });
+  }
+  async listParts(dir) {
+    try {return (await readdir(dir)).filter(f=>/^[a-f0-9]{64}\.json$/.test(f));}
+    catch(e){if(e.code==='ENOENT' && path.basename(dir)==='legacy')return []; throw e;}
+  }
+  load(selection) {return this.enqueue(()=>this.readCopy(selection));}
+  loadDiagram(selection,id) {
+    return this.enqueue(async()=>{
+      const file=this.filename(selection);
+      const generation=this.generations.get(file);
+      if (!generation) throw new Error('Local copy changed. Compare the copies again.');
+      const part=path.join(this.parts(file,generation),this.partName(id));
+      let detail;
+      try { detail=JSON.parse(await readFile(part,'utf8')).detail; }
+      catch(error) {
+        if(error.code!=='ENOENT'||generation!=='legacy')throw error;
+        detail=new Map(JSON.parse(await readFile(file,'utf8')).details).get(id);
+      }
+      if(!detail?.diagram)throw new Error('The saved diagram is unavailable.');
+      return {...detail.diagram,relations:detail.relations??[]};
+    });
+  }
+  async readCopy(selection) {
+    const file=this.filename(selection);
+    let text;
+    try {text=await readFile(file,'utf8');}
+    catch(e){if(e.code==='ENOENT')return null;throw e;}
     try {
-      const data = JSON.parse(await readFile(this.filename(selection), 'utf8'));
-      if (data.version !== 1 || identity(data.selection) !== identity(selection) || !Array.isArray(data.entries) ||
+      const data = JSON.parse(text);
+      if (![1,2].includes(data.version) || identity(data.selection) !== identity(selection) || !Array.isArray(data.entries) ||
           !Array.isArray(data.details)) throw new Error('Invalid local model copy format.');
+      const generation=data.version===1?'legacy':data.generation,dir=this.parts(file,generation);
+      const entries=new Map(data.entries.map(e=>[e.id,e])),details=new Map(data.details);
+      for(const name of await this.listParts(dir)){
+        const part=JSON.parse(await readFile(path.join(dir,name),'utf8'));
+        if(name!==this.partName(part.id) || !part.detail)throw new Error('Invalid saved detail.');
+        details.set(part.id,part.detail);
+        for(const entry of part.extra)if(!entries.has(entry.id))entries.set(entry.id,entry);
+        if(part.updatedAt && (!data.updatedAt || part.updatedAt>data.updatedAt))data.updatedAt=part.updatedAt;
+      }
+      this.generations.set(file,generation);
+      data.version=1;delete data.generation;
+      data.entries=[...entries.values()];data.details=[...details];
       return data;
     } catch (error) {
-      if (error.code === 'ENOENT') return null;
       throw new Error(`Cannot load the local copy: ${error.message}`, { cause: error });
     }
   }
-  save(data) {
-    const body = JSON.stringify(data);
-    const filename = this.filename(data.selection);
-    const operation = this.writes.then(async () => {
-      await mkdir(this.directory, { recursive: true });
-      await writeFile(`${filename}.tmp`, body, { encoding: 'utf8', mode: 0o600 });
-      await rename(`${filename}.tmp`, filename);
+  saveDetail(selection,id,detail,extra,updatedAt) {
+    const file=this.filename(selection);
+    return this.enqueue(async()=>{
+      const generation=this.generations.get(file);
+      if(!generation)throw new Error('No saved catalog for diagram data.');
+      const dir=this.parts(file,generation);
+      if(generation==='legacy')await mkdir(dir,{recursive:true});
+      await this.writePart(dir,id,detail,extra,updatedAt);
     });
-    // Keep the queue usable after an error; return the failed write to its caller.
-    this.writes = operation.catch(() => {});
-    return operation;
   }
-  async history() {
+  save(data) {
+    const file=this.filename(data.selection);
+    return this.enqueue(async()=>{
+      const previous=this.generations.get(file);
+      const generation=randomUUID(),dir=this.parts(file,generation);
+      await mkdir(dir,{recursive:true});
+      try {
+        for(const [id,detail] of data.details)await this.writePart(dir,id,detail,[],data.updatedAt);
+        await writeFile(file+'.tmp',JSON.stringify({...data,version:2,generation,details:[]}),{mode:0o600});
+        await rename(file+'.tmp',file);
+      } catch(error){await rm(dir,{recursive:true,force:true});throw error;}
+      this.generations.set(file,generation);
+      if(previous)await rm(this.parts(file,previous),{recursive:true,force:true});
+    });
+  }
+  history() {return this.enqueue(()=>this.readHistory());}
+  async readHistory() {
     let files;
     try { files = await readdir(this.directory); }
     catch (error) { if (error.code === 'ENOENT') return []; throw error; }
     const result = [];
     for (const file of files.filter(file => /^[a-f0-9]{64}\.json$/.test(file))) {
       const data = JSON.parse(await readFile(path.join(this.directory, file), 'utf8'));
-      if (data.version !== 1) throw new Error(`Unsupported local copy version: ${file}`);
-      result.push({ selection: data.selection, updatedAt: data.updatedAt, count: data.entries.length, complete: data.complete });
+      if (![1,2].includes(data.version)) throw new Error(`Unsupported local copy version: ${file}`);
+      if (data.complete !== true) continue;
+      const dir=this.parts(path.join(this.directory,file),data.version===1?'legacy':data.generation);
+      const parts=new Set(await this.listParts(dir)),inline=new Map(data.details);
+      const comparable=data.entries.every(e=>!isDiagram(e.type) || parts.has(this.partName(e.id)) || Array.isArray(inline.get(e.id)?.diagram?.symbols));
+      const updatedAt=parts.size?(await stat(dir)).mtime.toISOString():data.updatedAt;
+      result.push({ selection: data.selection, updatedAt, count: data.entries.length, complete: data.complete, comparable });
     }
     return result.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   }

@@ -1,5 +1,5 @@
 import { Diagram } from './diagram.mjs';
-import { descriptionText } from './uml.mjs';
+import { comparisonSequenceLayouts, descriptionText } from './uml.mjs';
 import { groupRelationshipCategories, groupRelationshipChildren } from './relationships.mjs';
 import { searchableSelect } from './searchable-select.mjs';
 import { renderChangelog } from './changelog.mjs';
@@ -525,6 +525,7 @@ function bindDiagramMenu(node, entry, source=null) {
 function menuActionIcon(name) {
   const paths = {
     copy:'M6 6h11v12H6ZM3 14H2V2h11v1',
+    print:'M5 7V2h10v5M5 14H2V7h16v7h-3M5 11h10v7H5Z',
     pin:'M7 2h6l-1 5 4 4v2h-5v5l-1 1-1-6H4v-2l4-4Z',
     unpin:'M7 2h6l-1 5 4 4v2h-5v5M9 13H4v-2l3-3M2 2l16 16',
     favorite:'m10 2 2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8Z',
@@ -607,7 +608,7 @@ function openContextMenu(items, event, {label:menuLabel,restoreFocus,anchorEleme
       if (child.menu.matches(':popover-open')) child.menu.hidePopover();
       child.button.setAttribute('aria-expanded','false');
     };
-    const appendItems = options => {
+    const appendItems = (options,before=null) => {
     const added = [];
     for (const option of options) {
       if (option.loading || option.message) {
@@ -621,14 +622,14 @@ function openContextMenu(items, event, {label:menuLabel,restoreFocus,anchorEleme
           spinner.setAttribute('aria-hidden','true');
           status.append(spinner);
         } else status.textContent = option.message;
-        menu.append(status);
+        menu.insertBefore(status,before);
         added.push(status);
         continue;
       }
       if (option.separator) {
         const separator = document.createElement('div');
         separator.setAttribute('role','separator');
-        menu.append(separator);
+        menu.insertBefore(separator,before);
         added.push(separator);
         continue;
       }
@@ -647,7 +648,7 @@ function openContextMenu(items, event, {label:menuLabel,restoreFocus,anchorEleme
       if (option.layout && option.region===undefined) {
         button.append(splitMenuIcon(option.layout));
       }
-      menu.append(button);
+      menu.insertBefore(button,before);
       added.push(button);
       button.addEventListener('focus',()=>{
         for (const child of submenus) if (child.button!==button) hideSubmenu(child);
@@ -717,7 +718,7 @@ function openContextMenu(items, event, {label:menuLabel,restoreFocus,anchorEleme
     menu.style.top = `${Math.max(8,Math.min(point[1],innerHeight-box.height-8))}px`;
   }};
   contextMenu = current;
-  document.body.append(menu);
+  (anchorElement.closest('dialog[open]') ?? document.body).append(menu);
   menu.showPopover();
   current.position();
   menu.querySelector('button').focus();
@@ -756,28 +757,63 @@ async function elementDiagramTargets(pane, target, current) {
   return [...targets.values()].sort((a,b)=>a.name.localeCompare(b.name,'en'));
 }
 
+async function printDiagram(view) {
+  const preview = window.open('','_blank','popup');
+  if (!preview) throw new Error('Allow pop-ups to print the diagram.');
+  try {
+    const doc = preview.document;
+    doc.title = document.title;
+    doc.documentElement.dataset.theme = 'light';
+    doc.body.className = 'diagram print-diagram';
+    if (view.container.closest('#compare-panes'))
+      doc.body.dataset.compareSide = view.container.id==='compare-view-b'?'right':'left';
+    const svg = doc.importNode(view.svg,true);
+    svg.setAttribute('viewBox',view.initial.join(' '));
+    svg.setAttribute('preserveAspectRatio','xMidYMin meet');
+    svg.querySelectorAll('.outside-view,.area-selected,.traced').forEach(node=>
+      node.classList.remove('outside-view','area-selected','traced'));
+    svg.querySelectorAll('.diagram-search-hit,.label-selection-bg').forEach(node=>node.remove());
+    doc.body.append(svg);
+    const css = doc.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = new URL('/style.css',location.href).href;
+    await new Promise((resolve,reject)=>{
+      css.onload = resolve;
+      css.onerror = ()=>reject(new Error('Could not load the diagram print styles.'));
+      doc.head.append(css);
+    });
+    preview.addEventListener('afterprint',()=>preview.close(),{once:true});
+    preview.print();
+  } catch (error) {
+    preview.close();
+    throw error;
+  }
+}
+
 function bindElementMenu(pane) {
   pane.view.container.addEventListener('contextmenu',handle(async event=>{
+    if (!pane.view.box) return;
     const node = event.target.closest('[data-copy-text]') ?? event.target.closest('.symbol') ??
       event.target.closest('[data-target],text');
-    if (!node || !pane.view.container.contains(node)) return;
-    const text = diagramElementText(node);
-    if (!text) return;
+    const text = node && diagramElementText(node);
     event.preventDefault();
     event.stopPropagation();
     const restoreFocus = () => {
-      (node.isConnected ? node.closest('[tabindex]') ?? pane.view.container : pane.root).focus();
+      (node?.isConnected ? node.closest('[tabindex]') ?? pane.view.container : pane.view.container).focus();
     };
-    const items = [{label:'Copy',icon:'copy',action:()=>copyDiagramText(text)}];
-    if (node.dataset.attributeName!==undefined)
+    const items = text ? [{label:'Copy',icon:'copy',action:()=>copyDiagramText(text)}] : [];
+    if (node?.dataset.attributeName!==undefined)
       items.push({label:'Copy attribute name',icon:'copy',action:()=>copyDiagramText(node.dataset.attributeName)});
-    const session = openContextMenu(items,event,{label:'Diagram element actions',restoreFocus,anchorElement:node});
-    const target = node.closest('[data-target]');
-    if (pane.view.data?.uml?.kind!=='sequence' || !target?.dataset.diagramLink) return;
+    if (items.length) items.push({separator:true});
+    items.push({label:'Print',icon:'print',action:()=>printDiagram(pane.view)});
+    const session = openContextMenu(items,event,{label:'Diagram actions',restoreFocus,anchorElement:node ?? pane.view.container});
+    const target = node?.closest('[data-target]');
+    if (!pane.activeId || pane.view.data?.uml?.kind!=='sequence' || !target?.dataset.diagramLink) return;
     const id = pane.activeId, data = pane.view.data;
     const current = () => contextMenu===session && session.menu.matches(':popover-open') &&
       pane.activeId===id && pane.view.data===data;
-    const [loading] = session.append([{loading:true}]);
+    const footer = session.menu.querySelector('[role=separator]') ?? session.menu.lastElementChild;
+    const [loading] = session.append([{loading:true}],footer);
     session.position();
     try {
       const targets = await elementDiagramTargets(pane,target,current);
@@ -786,12 +822,12 @@ function bindElementMenu(pane) {
       session.append(targets.map(entry=>({label:entry.name,icon:diagramTypeIcon(entry.type),wrap:true,restoreFocus:false,
         ariaLabel:`Open ${entry.type}: ${entry.name}`,action:async()=>{
           if (await pane.open(entry)) pane.root.querySelector('[role=tab][aria-selected=true]')?.focus();
-        }})));
+        }})),footer);
       session.position();
     } catch (error) {
       if (!current()) return;
       loading.remove();
-      session.append([{message:`Could not load linked diagrams: ${error.message}`}]);
+      session.append([{message:`Could not load linked diagrams: ${error.message}`}],footer);
       session.position();
     }
   }));
@@ -823,11 +859,11 @@ function handle(action, target = 'error') {
   };
 }
 
-function formatTime(value) {
+function formatTime(value, {seconds=true} = {}) {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) throw new Error('Invalid timestamp.');
-  const time = date.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+  const time = date.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',second:seconds?'2-digit':undefined,hourCycle:'h23'});
   return `${date.getDate()}.${date.getMonth()+1}.${date.getFullYear()}, ${time}`;
 }
 
@@ -897,13 +933,22 @@ function renderState() {
   const indexing = !!selection && !state.offline && status.phase === 'loading';
   $('catalog-loading').hidden = !indexing;
   if (indexing) setText('catalog-progress', `Loading catalog${status.current ? ` · ${status.current}` : '…'}`);
-  $('retry-index').hidden = !selection || state.offline || !['partial','error'].includes(status.phase);
+  const downloads = state.diagramDownloads;
+  const complete = downloads?.total && state.catalogComplete && downloads.saved === downloads.total && !downloads.failed.length;
+  $('diagram-downloads').hidden = !downloads?.total;
+  if (downloads?.total) {
+    setText('diagram-downloads', complete ? 'Complete catalog and diagrams' :
+      `Diagrams saved: ${downloads.saved} / ${downloads.total}${downloads.failed.length ? ` · Retrying: ${downloads.failed.length}` : ''}`);
+    $('diagram-downloads').title = downloads.failed.join('\n');
+  }
+  $('retry-index').hidden = !selection || ['connecting','loading'].includes(status.phase);
   $('retry-missing').hidden = !(state.missingTypeCount > 0);
   if (state.missingTypeCount) setText('retry-missing', `Load missing types (${state.missingTypeCount})`);
   renderExport(state.markdownExport ?? {phase:'idle'});
   setText('model-name', selection?.model ?? 'No model open');
   setText('model-location', selection ? `${selection.server} / ${selection.repository} / ` : '');
-  setText('snapshot', selection ? `${state.offline ? 'Local copy · ' : ''}${state.catalogComplete ? 'Complete catalog' : 'Partial catalog'} · ${state.count.toLocaleString('en-US')} objects${state.updatedAt ? ` · saved ${formatTime(state.updatedAt)}` : ''}` : '');
+  setText('snapshot', selection ? [state.offline && 'Local copy', !complete && (state.catalogComplete ? 'Complete catalog' : 'Partial catalog'),
+    `${state.count.toLocaleString('en-US')} objects`, state.updatedAt && `saved ${formatTime(state.updatedAt)}`].filter(Boolean).join(' · ') : '');
   if (status.error && status.phase !== 'partial') showError(new Error(status.error));
   $('search-scope-note').hidden = !selection || state.catalogComplete;
   $('search-scope-note').title = status.phase === 'partial' ? status.error : state.searchScope;
@@ -1014,6 +1059,19 @@ function activeCatalogType() {
   return kind === 'diagrams' ? $('diagram-types').querySelector('[aria-pressed=true]')?.value ?? '' : $('type-filter').value;
 }
 
+function diagramTypeButton([type,count]) {
+  const button = document.createElement('button'), badge = document.createElement('small');
+  button.type = 'button';
+  button.value = type;
+  button.title = type === '*' ? 'All diagram types' : type;
+  button.textContent = (type === '*' ? 'All' : type.replace(/^Object Sequence Diagram$/, 'Sequence').replace(/ Diagram$/, '')) + ' ';
+  badge.textContent = count.toLocaleString('en-US');
+  button.append(badge);
+  const icon = diagramTypeIcon(type);
+  if (icon) { icon.setAttribute('aria-hidden','true'); button.prepend(icon); }
+  return button;
+}
+
 function renderCatalogControls(diagrams, dictionary) {
   setText('diagrams-count', diagrams.toLocaleString('en-US'));
   setText('dictionary-count', dictionary.toLocaleString('en-US'));
@@ -1031,21 +1089,7 @@ function renderCatalogControls(diagrams, dictionary) {
     const selected = types.some(([type]) => type === preferredType) ? preferredType : types[0]?.[0];
     const key = JSON.stringify(types);
     if (group.dataset.key !== key) {
-      group.replaceChildren(...types.map(([type,count]) => {
-        const button = document.createElement('button'), badge = document.createElement('small');
-        button.type = 'button';
-        button.value = type;
-        button.title = type === '*' ? 'All diagram types' : type;
-        button.textContent = (type === '*' ? 'All' : type.replace(/^Object Sequence Diagram$/, 'Sequence').replace(/ Diagram$/, '')) + ' ';
-        badge.textContent = count.toLocaleString('en-US');
-        button.append(badge);
-        const icon = diagramTypeIcon(type);
-        if (icon) {
-          icon.setAttribute('aria-hidden','true');
-          button.prepend(icon);
-        }
-        return button;
-      }));
+      group.replaceChildren(...types.map(diagramTypeButton));
       group.dataset.key = key;
     }
     for (const button of group.children) button.setAttribute('aria-pressed', String(button.value === selected));
@@ -1865,6 +1909,17 @@ function removableModelRow(button, label, onRemove) {
   row.append(button, remove);
   return row;
 }
+function modelHistoryButton(selection, updatedAt) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  const label = document.createElement('strong');
+  label.textContent = `${selection.repository} / ${selection.model}`;
+  const description = document.createElement('small');
+  description.textContent = updatedAt ? `${selection.server} · ${formatTime(updatedAt,{seconds:false})}` : selection.server;
+  button.append(label, description);
+  return button;
+}
+
 async function refreshHistory() {
   try {
     if (!localStorage.getItem(recentKey)) rememberModel(state?.selection);
@@ -1880,9 +1935,7 @@ async function refreshHistory() {
     $('recent-section').hidden = !recent.length;
     $('recent-models').replaceChildren();
     for (const selection of recent) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = `${selection.model} · ${selection.server} / ${selection.repository}`;
+      const button = modelHistoryButton(selection);
       button.addEventListener('click', handle(async () => {
         button.disabled = true;
         try {
@@ -1901,11 +1954,7 @@ async function refreshHistory() {
     $('history-section').hidden = history.length === 0;
     $('history').replaceChildren();
     for (const item of history) {
-      const button = document.createElement('button'), description = document.createElement('small');
-      button.type = 'button';
-      button.textContent = item.selection.model;
-      description.textContent = `${item.selection.server} / ${item.selection.repository} · ${item.count.toLocaleString('en-US')} objects · ${item.complete ? 'complete' : 'partial'} catalog · ${formatTime(item.updatedAt)}`;
-      button.append(description);
+      const button = modelHistoryButton(item.selection, item.updatedAt);
       button.addEventListener('click', handle(async () => {
         await api('/api/open', { ...item.selection, offline: true });
         rememberModel(item.selection);
@@ -1936,6 +1985,194 @@ function populateRepositories() {
   updateAuthenticationControls();
 }
 
+const compareLeft=$('compare-left'), compareRight=$('compare-right'), comparePicker=$('compare-picker');
+let compareCopies=[], compareToken=0;
+const comparisonViews=['a','b'].map(side=>new Diagram($(`compare-view-${side}`),$(`compare-note-${side}`),()=>{}));
+comparisonViews.forEach(view=>bindElementMenu({view}));
+let comparisonRender=0;
+$('compare-result').addEventListener('close',()=>{ comparisonRender++; });
+function tintComparisonRows(view) {
+  const tints=[];
+  for (const row of view.svg.querySelectorAll('.visual-diff')) {
+    const sequence=row.matches('.uml-sequence-note,.uml-sequence-probe,.uml-sequence-message');
+    if (!sequence && !row.matches('text,tspan')) continue;
+    const bounds=row.getBBox();
+    const rect=document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('class','compare-row-tint');
+    rect.setAttribute('x',sequence?view.initial[0]:bounds.x-2);
+    rect.setAttribute('width',sequence?view.initial[2]:bounds.width+4);
+    rect.setAttribute('y',bounds.y-1);
+    rect.setAttribute('height',bounds.height+2);
+    tints.push({row,rect,sequence});
+  }
+  for(const {row,rect,sequence} of tints) {
+    if (sequence) row.parentNode.prepend(rect);
+    else {
+      const text=row.closest('text');
+      text.before(rect);
+    }
+  }
+}
+async function showComparisonDiagrams(change,selections) {
+  const request=++comparisonRender;
+  for(const view of comparisonViews){ view.linkedView=null; view.sharedBounds=null; }
+  $('compare-panes').hidden=false;
+  const diagrams=await Promise.all(comparisonViews.map(async(view,side)=>{
+    view.svg.replaceChildren();
+    view.box=null;
+    const id=change.ids[side];
+    view.container.hidden=!id;
+    view.notice.textContent=id?'Loading diagram…':'Diagram not present in this copy.';
+    if(!id)return;
+    try {
+      return await api('/api/compare/diagram',{selection:selections[side],id});
+    } catch(error) {
+      if(request===comparisonRender){view.container.hidden=true;view.notice.textContent=error.message;}
+    }
+  }));
+  if(request!==comparisonRender)return;
+  const layouts=diagrams.every(data=>data?.uml?.kind==='sequence')
+    ? comparisonSequenceLayouts(diagrams[0].uml,diagrams[1].uml,change.sequenceAliases) : [];
+  comparisonViews.forEach((view,side)=>{
+    if(!diagrams[side])return;
+    try {
+      view.render(diagrams[side],layouts[side],true);
+      const marks=new Map(change.marks[side].map(mark=>[mark.id,mark]));
+      for(const node of view.svg.querySelectorAll('[data-symbol-id],[data-connection]')) {
+        const mark=marks.get(node.dataset.symbolId??node.dataset.connection);
+        if(!mark)continue;
+        if(mark.whole)node.classList.add('visual-diff');
+        else if(mark.numberOnly)node.querySelector('.sequence-step-number')?.classList.add('visual-diff');
+        else {
+          const members=new Set(mark.members);
+          for(const row of node.querySelectorAll('[data-target]'))
+            if(members.has(row.dataset.target))row.classList.add('visual-diff');
+        }
+      }
+      tintComparisonRows(view);
+      if(view.sequenceChunks?.length)view.update();
+    } catch(error) {
+      if(request===comparisonRender){view.container.hidden=true;view.notice.textContent=error.message;}
+    }
+  });
+  if(request!==comparisonRender || comparisonViews.some(v=>!v.box || v.container.hidden)) return;
+  const [a,b]=comparisonViews, [ax,ay,aw,ah]=a.initial, [bx,by,bw,bh]=b.initial;
+  const x=Math.min(ax,bx), y=Math.min(ay,by);
+  a.sharedBounds=b.sharedBounds=[x,y,Math.max(ax+aw,bx+bw)-x,Math.max(ay+ah,by+bh)-y];
+  a.linkedView=b; b.linkedView=a; a.update();
+}
+const copyLabel=c=>`${c.selection.model} · ${c.selection.server} / ${c.selection.repository} · ${formatTime(c.updatedAt)}`;
+function updateCompareSelection() {
+  $('compare-run').disabled=compareCopies.length<2 || compareLeft.value===compareRight.value;
+}
+compareLeft.onchange=compareRight.onchange=updateCompareSelection;
+$('compare-dismiss').onclick=()=>comparePicker.close();
+$('compare-back').onclick=()=>$('compare-result').close();
+comparePicker.onclose=()=>{compareToken++;};
+$('compare-models').onclick=async()=>{
+  const token=++compareToken;
+  comparePicker.showModal();
+  compareCopies=[]; compareLeft.replaceChildren(); compareRight.replaceChildren(); updateCompareSelection();
+  setText('compare-status','Checking local copies…');
+  try {
+    const history=await api('/api/history');
+    if(token!==compareToken)return;
+    compareCopies=history.filter(c=>c.comparable);
+    for(const select of [compareLeft,compareRight])
+      select.replaceChildren(...compareCopies.map((c,i)=>new Option(copyLabel(c),String(i))));
+    if(compareCopies.length>=2)compareRight.selectedIndex=1;
+    setText('compare-status',compareCopies.length<2?'Two fully downloaded local copies are required.':'');
+    updateCompareSelection();
+  } catch(error) { if(token===compareToken)setText('compare-status',error.message); }
+};
+$('compare-run').onclick=async()=>{
+  const token=++compareToken, a=compareCopies[compareLeft.value], b=compareCopies[compareRight.value];
+  $('compare-run').disabled=compareLeft.disabled=compareRight.disabled=true;
+  setText('compare-status','Comparing local copies…');
+  try {
+    const changes=await api('/api/compare',{left:a.selection,right:b.selection});
+    if(!comparePicker.open || token!==compareToken)return;
+    setText('compare-status','');
+    setText('compare-a',`A · ${copyLabel(a)}`); setText('compare-b',`B · ${copyLabel(b)}`);
+    const list=$('compare-list'), lines=$('compare-lines');
+    const search=$('compare-search'), types=$('compare-types');
+    search.value='';
+    syncCompareSearchClear();
+    const counts=new Map();
+    for (const change of changes) counts.set(change.type,(counts.get(change.type)??0)+1);
+    const typeCounts=[...counts].sort(([a],[b])=>diagramRank(a)-diagramRank(b)||a.localeCompare(b,'en'));
+    typeCounts.push(['*',changes.length]);
+    types.replaceChildren(...typeCounts.map(diagramTypeButton));
+    let activeType='*';
+    const normalizeName=s=>s.normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('sk');
+    function filter() {
+      const words=normalizeName(search.value).trim().split(/\s+/);
+      for(const button of types.children)button.setAttribute('aria-pressed',String(button.value===activeType));
+      for(const button of list.children)button.hidden=(activeType!=='*' && activeType!==button.dataset.type) ||
+        !words.every(word=>button.dataset.search.includes(word));
+      if(!list.querySelector('[aria-current=true]:not([hidden])')){
+        const first=list.querySelector('button:not([hidden])');
+        if(first)first.click();
+        else {
+          list.querySelector('[aria-current=true]')?.removeAttribute('aria-current');
+          comparisonRender++;
+          $('compare-panes').hidden=$('compare-details').hidden=true;
+          lines.replaceChildren(); setText('compare-diagram',changes.length?'No matching diagrams.':'No diagram differences.');
+        }
+      }
+    }
+    types.onclick=e=>{const b=e.target.closest('button');if(b){activeType=b.value;filter();}};
+    search.oninput=filter;
+    list.replaceChildren(); lines.replaceChildren();
+    setText('compare-diagram',changes.length?'':'No diagram differences.');
+    for(const change of changes) {
+      const button=document.createElement('button');
+      button.className='result';
+      button.dataset.type=change.type;
+      const key=normalizeName(change.name);
+      button.dataset.search=key.replace(/\s+/g,'');
+      const icon=diagramTypeIcon(change.type);
+      if(icon)button.append(icon);
+      const name=document.createElement('span'), status=document.createElement('span');
+      name.className='result-text'; name.textContent=change.name;
+      status.className='compare-status-dot';
+      status.dataset.status=change.status;
+      status.title=change.status;
+      status.setAttribute('aria-hidden','true');
+      button.setAttribute('aria-label',`${change.name}, ${change.status}`);
+      button.append(name,status);
+      button.onclick=()=>{
+        for(const other of list.children)other.removeAttribute('aria-current');
+        button.setAttribute('aria-current','true');
+        setText('compare-diagram',change.name);
+        $('compare-details').hidden=false;
+        $('compare-details').open=true;
+        void showComparisonDiagrams(change,[a.selection,b.selection]);
+        comparisonViews.find(view=>!view.container.hidden)?.container.focus({preventScroll:true});
+        const fragment=document.createDocumentFragment();
+        for(const row of change.rows) {
+          const label=document.createElement('strong'), cols=document.createElement('div');
+          label.textContent=row.label; cols.className='compare-columns';
+          for(const line of row.lines??[row]) for(const [side,mark] of [['left','−'],['right','+']]) {
+            const cell=document.createElement('div');
+            if(line[side]!==null) {
+              const changed=line.left!==line.right;
+              if(changed)cell.className=`diff-${side}`;
+              cell.textContent=changed?`${mark} ${line[side]}`:line[side];
+            }
+            cols.append(cell);
+          }
+          fragment.append(label,cols);
+        }
+        lines.replaceChildren(fragment);
+      };
+      list.append(button);
+    }
+    $('compare-result').showModal(); filter();
+  } catch(error) { if(token===compareToken)setText('compare-status',error.message); }
+  finally { compareLeft.disabled=compareRight.disabled=false; updateCompareSelection(); }
+};
+
 function resetModelList() {
   modelListGeneration++;
   modelChoices = [];
@@ -1964,7 +2201,7 @@ async function loadModels() {
     $('model').disabled = !result.models.length;
     modelSelect.refresh();
     $('windows-status').textContent = 'Windows connection verified; the model list was read directly from the database without UserIdent.';
-    $('picker-status').textContent = `${result.models.length} models in ${result.elapsedMs} ms · ${server} / ${repository} · TCP ${result.port}. Select a model and click Open model.`;
+    $('picker-status').textContent = '';
   } catch (error) {
     if (generation !== modelListGeneration) return;
     $('model').replaceChildren(new Option('Model loading failed', ''));
@@ -2192,6 +2429,7 @@ function setupSearchClear(input) {
   return sync;
 }
 const syncCatalogSearchClear = setupSearchClear($('search'));
+const syncCompareSearchClear = setupSearchClear($('compare-search'));
 $('search').addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(handle(() => runSearch()), 120);
@@ -2445,14 +2683,8 @@ document.addEventListener('keydown', event => {
   }
   if (event.ctrlKey && !event.altKey && !event.metaKey && !event.defaultPrevented &&
       ((!$('detail').hidden && !$('diagram-panel').hidden) || document.activeElement?.closest('.extra-pane')) && !document.querySelector('dialog[open]')) {
-    const zoomIn = ['+', '='].includes(event.key) || event.code === 'NumpadAdd';
-    const zoomOut = event.key === '-' || event.code === 'NumpadSubtract';
-    if (zoomIn || zoomOut) {
-      event.preventDefault();
-      const pane = extraPanes.find(p=>p.root.contains(document.activeElement));
-      (pane?.view ?? diagram).zoom(zoomIn ? 1/1.25 : 1.25);
-      return;
-    }
+    const pane = extraPanes.find(p=>p.root.contains(document.activeElement));
+    if ((pane?.view ?? diagram).handleZoomKey(event)) return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
     closeContextMenu(false);

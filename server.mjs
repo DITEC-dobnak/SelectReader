@@ -1,17 +1,19 @@
 import http from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Cache, identity, search, validateId, validateSelection } from './reader.mjs';
+import { Cache, identity, isDiagram, readyToCompare, search, validateId, validateSelection } from './reader.mjs';
+import { compareCopies } from './model-compare.mjs';
 import { listDatastores } from './direct-broker.mjs';
 import { AuthenticationError, prepareAuthentication, verifyCredentials, publicAuthenticationError } from './native-auth.mjs';
 import { authenticateWindowsShare, WindowsShareError } from './windows-smb.mjs';
 import { listModels, ModelReadError, isTransientRead } from './direct-models.mjs';
-import { loadNativeCatalog, loadNativeDetail } from './native-content.mjs';
-import { ExportJob } from './model-export.mjs';
+import { loadNativeCatalog, loadNativeDetail, withNativeDetails } from './native-content.mjs';
+import { ExportJob, maxConcurrentReads } from './model-export.mjs';
 import { chooseExportFolder, openExportFolder } from './export-folder.mjs';
 import { diagnosticLog } from './diagnostic-log.mjs';
 
@@ -61,9 +63,10 @@ export function currentWindowsIdentity({
 }
 
 export class Reader {
-  constructor(cache, { retryDelay = 5000 } = {}) {
+  constructor(cache, { retryDelay = 5000, detailSession = withNativeDetails } = {}) {
     this.cache = cache;
     this.retryDelay = retryDelay;
+    this.detailSession = detailSession;
     this.entries = new Map();
     this.details = new Map();
     this.selection = null;
@@ -75,6 +78,7 @@ export class Reader {
     this.generation = 0;
     this.controller = null;
     this.pendingDetails = new Map();
+    this.diagramDownloads = null;
     this.usingCachedIndex = false;
   }
   state() {
@@ -86,6 +90,7 @@ export class Reader {
       defaultAuthentication: 'windows-smb',
       credentialVerificationSupported: true, credentialsRequireTLS: false, plaintextRequiresExplicitConsent: true,
       status: this.status, count: this.entries.size, detailCount: this.details.size,
+      diagramDownloads: this.diagramDownloads,
       catalogComplete: this.catalogComplete, detailsComplete: this.detailsComplete, updatedAt: this.updatedAt,
       missingTypeCount: this.status.phase === 'partial' ? this.retryCatalog?.classes.size ?? 0 : 0,
       types, offline: this.selection !== null && this.offline,
@@ -93,13 +98,15 @@ export class Reader {
         `${this.usingCachedIndex ? 'Names from the saved copy are also included. ' : ''}Searching loaded names and opened details.${this.catalogComplete ? '' : ` The index is not yet complete. ${this.status.current}`}`,
     };
   }
-  async openOffline(selection, detailLoader = loadNativeDetail) {
+  async openOffline(selection, detailLoader = loadNativeDetail, logger = console) {
     const cached = await this.cache.load(selection);
     if (!cached) throw Object.assign(new Error('There is no local copy of this model yet.'), { status: 404 });
     const entries = new Map(cached.entries.map(entry => [entry.id, entry]));
     const details = new Map(cached.details);
     this.cancelRetry();
     this.controller?.abort();
+    this.controller = new AbortController();
+    this.diagramDownloads = null;
     this.generation++;
     this.selection = selection;
     this.entries = entries;
@@ -113,6 +120,7 @@ export class Reader {
     this.status = { phase: 'idle', current: '', error: null };
     this.pendingDetails = new Map();
     this.retryCatalog = null;
+    this.diagramJob = this.downloadDiagrams(this.controller.signal, logger);
   }
   async openNative(selection, catalogLoader, detailLoader, logger, missingOnly = false) {
     const retry = missingOnly ? this.retryCatalog : null;
@@ -124,6 +132,7 @@ export class Reader {
     this.controller?.abort();
     const controller = new AbortController(), generation = ++this.generation;
     this.controller = controller;
+    this.diagramDownloads = null;
     this.status = { phase: 'connecting', current: 'Windows connection and model context…', error: null };
     let cached;
     try { cached = !retry && selection.modelId ? await this.cache.load(selection) : null; }
@@ -204,6 +213,7 @@ export class Reader {
         phase: 'partial', current: '', error: `Incomplete types after repeated attempts: ${(result.errors ?? []).map(error => `${error.className.replace(/^_Ent2_/, '')} (${error.code})`).join(', ')}.`,
       };
       logger.info?.({event:result.complete ? 'catalog-ready' : 'catalog-partial'});
+      if (result.complete) this.diagramJob = this.downloadDiagrams(controller.signal, logger);
       if (this.retryCatalog) this.scheduleRetry(catalogLoader, detailLoader, logger);
     }).catch(error => {
       const safe = error instanceof ModelReadError ? error :
@@ -243,38 +253,94 @@ export class Reader {
     return this.cache.save({ version: 1, selection: this.selection, entries: [...this.entries.values()],
       details: [...this.details], complete: this.catalogComplete, detailsComplete: this.detailsComplete, updatedAt: this.updatedAt });
   }
-  async detail(id, refresh = false) {
+  async downloadDiagrams(signal, logger) {
+    const diagrams = [...this.entries.values()].filter(entry => isDiagram(entry.type));
+    let queue = diagrams.filter(entry => !this.hasUsableDetail(entry.id));
+    const errors = new Map();
+    const progress = this.diagramDownloads = {
+      total: diagrams.length, saved: diagrams.length - queue.length, get failed() { return [...errors.values()]; },
+    };
+    let next = 0, attempt = 1, remaining = [];
+    const worker = async (batchSize) => {
+      while (!signal.aborted && next < queue.length) {
+        let entry = queue[next++];
+        const consume = async read => {
+          for (let n=1; !signal.aborted; n++) {
+            await this.detail(entry.id, false, read);
+            progress.saved++;
+            errors.delete(entry.id);
+            if (!read || n===batchSize || next===queue.length) break;
+            entry=queue[next++];
+          }
+        };
+        try {
+          if (this.detailLoader === loadNativeDetail && (!this.offline || (this.selection?.modelId && entry.nativeId && entry.nativeClass))
+              && !this.hasUsableDetail(entry.id) && !this.pendingDetails.has(entry.id)) {
+            await this.detailSession(this.selection,this.nativeContext,consume,{signal,timeoutMs:60000,cacheExportClass:true});
+          } else await consume();
+        } catch (error) {
+          if (signal.aborted) return;
+          remaining.push(entry);
+          errors.set(entry.id, `${entry.name} · #${attempt}: ${error.message}`);
+          logger.error({event:'diagram-download-requeued',code:error.code ?? 'MODEL_READ',attempt,
+            status:error.status,serverCode:error.serverCode,source:error.stack?.match(/[/\\]([\w-]+\.mjs:\d+:\d+)\)?(?:\n|$)/)?.[1]});
+        }
+      }
+    };
+    while (!signal.aborted && queue.length) {
+      const batchSize=Math.min(8,Math.ceil(queue.length/maxConcurrentReads));
+      await Promise.all(Array.from({length:Math.min(maxConcurrentReads, queue.length)}, ()=>worker(batchSize)));
+      if (!remaining.length || signal.aborted) break;
+      queue=remaining; remaining=[]; next=0;
+      try { await delay(Math.min(60000,this.retryDelay * 2 ** Math.min(attempt-1,12)),undefined,{signal}); }
+      catch(error) { if(signal.aborted)return; throw error; }
+      attempt++;
+    }
+  }
+  hasUsableDetail(id) {
     const detail = this.details.get(id);
+    if (!detail) return false;
+    if (this.offline) return true;
     const needsUml = ['_Ent2_ClassDiagram', '_Ent2_ObjectSequenceDiagram'].includes(this.entries.get(id)?.nativeClass) &&
       detail?.diagram?.schemaVersion !== 3;
     const needsTables = this.entries.get(id)?.nativeClass === '_Ent2_TableRelationshipsDiagram' &&
       (!detail?.diagram?.tableData || detail.diagram.symbols.some(symbol => symbol.nativeClass === '_Ent2_TRDView' &&
         !detail.diagram.tableData.tables.some(table => table.id === symbol.id)));
     const needsStates = this.entries.get(id)?.nativeClass === '_Ent2_StateDiagram' && detail?.diagram?.schemaVersion !== 1;
-    if (detail && !refresh && (this.offline || !(needsUml || needsTables || needsStates))) return { ...cachedDetailForDisplay(detail), cached: true };
+    return !(needsUml || needsTables || needsStates);
+  }
+  async detail(id, refresh = false, sessionRead) {
+    if (this.pendingDetails.has(id)) return this.pendingDetails.get(id);
+    if (!refresh && this.hasUsableDetail(id)) return { ...cachedDetailForDisplay(this.details.get(id)), cached: true };
     const entry = this.entries.get(id);
     if (this.offline && (!this.selection?.modelId || !entry?.nativeClass || !entry.nativeId))
       throw Object.assign(new Error('This older copy lacks the identifiers needed to load the remaining details. Open the model online.'), { status: refresh ? 409 : 404 });
-    if (this.pendingDetails.has(id)) return this.pendingDetails.get(id);
-    const generation = this.generation, selection = this.selection;
+    const generation = this.generation, selection = this.selection, signal = this.controller?.signal;
     const operation = (async () => {
-      const result = await this.detailLoader(selection, entry, this.nativeContext);
-      if (generation !== this.generation) throw Object.assign(new Error('The model selection changed while reading.'), { status: 409 });
-      this.details.set(id, result);
-      for (const relation of result.relations ?? []) if (!this.entries.has(relation.item.id)) this.entries.set(relation.item.id, relation.item);
+      const result = sessionRead ? await sessionRead(entry) : await this.detailLoader(selection, entry, this.nativeContext, {signal});
+      if (signal?.aborted || generation !== this.generation) throw Object.assign(new Error('The model selection changed while reading.'), { status: 409 });
+      const extra=new Map();
+      const remember=entry=>{if(entry)extra.set(entry.id,entry);};
+      for (const relation of result.relations ?? []) remember(relation.item);
       for (const symbol of result.diagram?.symbols ?? []) {
-        if (symbol.target && !this.entries.has(symbol.target.id)) this.entries.set(symbol.target.id, symbol.target);
+        remember(symbol.target);
       }
       for (const item of result.diagram?.uml?.classes ?? []) {
         for (const member of [...item.attributes, ...item.operations])
-          if (member.target && !this.entries.has(member.target.id)) this.entries.set(member.target.id, member.target);
+          remember(member.target);
       }
       for (const table of result.diagram?.tableData?.tables ?? []) {
         for (const column of table.columns)
-          if (column.target && !this.entries.has(column.target.id)) this.entries.set(column.target.id, column.target);
+          remember(column.target);
       }
       this.updatedAt = new Date().toISOString();
-      await this.persist();
+      if (this.offline || this.catalogComplete) {
+        await this.cache.saveDetail(selection,id,result,[entry,...extra.values()],this.updatedAt);
+        if (signal?.aborted || generation!==this.generation) throw Object.assign(new Error('The model selection changed while saving.'),{status:409});
+      }
+      this.details.set(id,result);
+      for(const [key,value] of extra)if(!this.entries.has(key))this.entries.set(key,value);
+      if(!this.offline && !this.catalogComplete)await this.persist();
       return result;
     })();
     this.pendingDetails.set(id, operation);
@@ -451,7 +517,9 @@ export function createServer(reader, cache, {
         };
         const asset = assets[url.pathname];
         if (asset) {
-          const data = await readFile(path.join(root, 'web', asset[0]));
+          let data = await readFile(path.join(root, 'web', asset[0]));
+          if (desktop && asset[0] === 'index.html')
+            data = data.toString('utf8').replace('<title>Select Reader</title>', `<title>Select Reader [${process.pid}]</title>`);
           response.writeHead(200, { 'Content-Type': `${asset[1]}; charset=utf-8`, 'Cache-Control': 'no-cache' });
           return response.end(data);
         }
@@ -478,6 +546,21 @@ export function createServer(reader, cache, {
         ending = true;
         response.once('finish', () => finish(url.pathname.endsWith('/restart') ? 'restart' : 'stop'));
         return json(response,202,{accepted:true});
+      }
+      if (url.pathname === '/api/compare/diagram') {
+        if (!origins.includes(request.headers.origin)) return json(response,403,{error:'Use the local comparison interface.'});
+        const selection=validateSelection(input.selection),id=validateId(input.id);
+        return json(response,200,await cache.loadDiagram(selection,id));
+      }
+      if (url.pathname === '/api/compare') {
+        if (!origins.includes(request.headers.origin)) return json(response,403,{error:'Compare copies only from the local interface.'});
+        let a,b;
+        try { a=validateSelection(input?.left); b=validateSelection(input?.right); }
+        catch(error) { return json(response,400,{error:error.message}); }
+        if(identity(a)===identity(b)) return json(response,400,{error:'Choose two different local copies.'});
+        const copies=await Promise.all([cache.load(a),cache.load(b)]);
+        if(!copies.every(readyToCompare)) return json(response,409,{error:'Both copies must have a complete catalog and all diagrams saved.'});
+        return json(response,200,compareCopies(...copies));
       }
       if (url.pathname === '/api/cache/remove') {
         if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Delete the copy from the local interface.' });
@@ -600,7 +683,7 @@ export function createServer(reader, cache, {
         const missingOnly = url.pathname === '/api/catalog/missing';
         if (!missingOnly && input.offline === true) {
           if (selection.modelId && !origins.includes(request.headers.origin)) return json(response, 403, { error: 'Open models only from the local interface.' });
-          await reader.openOffline(selection, nativeDetail);
+          await reader.openOffline(selection, nativeDetail, logger);
           logger.info?.({event:'model-open-offline'});
         }
         else {
@@ -632,17 +715,29 @@ async function main(logger) {
   if (desktop && !edge) throw new Error('The standalone window requires Microsoft Edge to be installed.');
   const cache = new Cache(path.join(dataDirectory(), '.cache'));
   const reader = new Reader(cache);
-  const server = createServer(reader, cache, {logger, desktop: process.argv.includes('--desktop-mode'), onExit(command) {
+  const packaged = process.argv.includes('--desktop-mode');
+  const markdownExport = new ExportJob(path.join(dataDirectory(),'exports'));
+  const shutdown = command => {
     reader.cancelRetry();
     reader.controller?.abort();
+    if (packaged) process.stdin.destroy();
     server.close(async () => {
       await cache.writes;
+      await markdownExport.finished;
       process.exitCode = command === 'restart' ? 75 : 0;
+      if (packaged) process.exit(process.exitCode);
     });
-  }});
+  };
+  const server = createServer(reader, cache, {logger, desktop: packaged, markdownExport, onExit:shutdown});
   server.once('close', () => logger.info({event:'reader-closed'}));
+  let retriedBind = false;
   server.on('error', async error => {
     if (error.code === 'EADDRINUSE') {
+      if (packaged && !retriedBind) {
+        retriedBind = true;
+        setTimeout(() => server.listen(4317,'127.0.0.1'),750);
+        return;
+      }
       try {
         const response = await fetch('http://127.0.0.1:4317/api/health');
         const health = await response.json();
@@ -657,18 +752,31 @@ async function main(logger) {
     logger.error({event:'server-start-failed',code:error.code});
     process.exitCode = 1;
   });
-  server.listen(4317, '127.0.0.1', () => {
+  server.once('listening', () => {
+    if (packaged) {
+      process.stdin.setEncoding('utf8');
+      let command='';
+      process.stdin.on('data', chunk => {
+        command+=chunk;
+        if (command.trim() !== 'last-window-closed' || !server.listening) return;
+        logger.info({event:'desktop-last-window-closed'});
+        markdownExport.cancel();
+        shutdown('stop');
+        server.closeAllConnections();
+      });
+    }
     logger.info({event:'reader-ready'});
     console.log('Select Reader: http://127.0.0.1:4317 · direct TCP access only');
     console.log('Direct reading of models, properties, relationships and diagram geometry; Windows connection without entering a password in the application.');
     openWindow();
   });
+  server.listen(4317, '127.0.0.1');
   process.once('SIGINT', () => server.close());
   process.once('SIGTERM', () => server.close());
   function openWindow() {
     if (!desktop && !process.argv.includes('--open')) return;
     const url = 'http://127.0.0.1:4317';
-    const args = desktop ? [`--app=${url}`, '--new-window', '--start-maximized', '--no-first-run', '--no-default-browser-check',
+    const args = desktop ? [`--app=${url}`, '--new-window', '--start-maximized', '--no-first-run', '--no-default-browser-check','--disable-background-mode',
       `--user-data-dir=${path.join(process.env.LOCALAPPDATA, 'SelectReader', 'Edge')}`] : [url];
     const child = spawn(edge || 'explorer.exe', args, { stdio: 'ignore', detached: !!desktop, windowsHide: !desktop });
     child.on('error', error => {

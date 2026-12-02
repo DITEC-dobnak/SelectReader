@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classDiagramData, sequenceDiagramData, stateDiagramData } from '../uml-data.mjs';
-import { classLayout, classRoute, crossingPath, renderUml, sequenceLayout } from '../web/uml.mjs';
+import { classLayout, classRoute, comparisonSequenceLayouts, crossingPath, renderUml, sequenceLayout } from '../web/uml.mjs';
 import { Diagram, bpmnLayout, connectorPoints, graphicsLayout, stateLayout, textMatches } from '../web/diagram.mjs';
 
 function stateSymbols() {
@@ -605,6 +605,8 @@ test('diagram search finds each visible occurrence case-insensitively and withou
   assert.deepEqual(textMatches('😀 Rozhodnutie', 'rozhod'), [[3,8]]);
   assert.deepEqual(textMatches('abcd', '  '), []);
   assert.deepEqual(textMatches('ababa', 'aba'), [[0,2]]);
+  for (const query of ['poradieprihlasok','PORADIE prihlášok'])
+    assert.deepEqual(textMatches('Poradie prihlášok / PORADIEPRIHLÁŠOK',query), [[0,16],[20,35]]);
 });
 
 test('CLD corners can be centered beyond native bounds, including beside docked inspectors', () => {
@@ -1403,6 +1405,11 @@ test('only export preserves disconnected steps separately without inventing thei
   assert.equal(u.unplacedCount,1);
   assert.deepEqual(u.unplaced.map(r=>r.text),['Unplaced']);
   assert.ok(!u.rows.some(r=>r.id===detached.id));
+  const layout=sequenceLayout(u);
+  assert.equal(layout.rows.at(-1).id,detached.id);
+  assert.equal(layout.rows.at(-1).startsUnplaced,true);
+  assert.equal(layout.rows.at(-1).number,undefined);
+  assert.equal(layout.rows.filter(row=>row.startsUnplaced).length,1);
 });
 
 test('inheritance points from the stored subclass to superclass, not from link start to end', async () => {
@@ -1438,6 +1445,12 @@ test('sequence connections own their line and captions, with hit targets for cal
     assert.ok(group.children.some(n=>n.tag==='text'));
   }
   const self = connections.find(n=>n.attrs['data-connection']==='sequence-self');
+  for (const group of [connections[0],connections[2]]) {
+    const shaft=group.children.find(n=>n.attrs.class==='connection-hit');
+    const caption=group.children.find(n=>n.tag==='text');
+    assert.equal(caption.attrs['text-anchor'],'start');
+    assert.equal(+caption.attrs.x,(+shaft.attrs.x1 + +shaft.attrs.x2)/2);
+  }
   assert.equal(self.children.find(n=>n.attrs.class==='connection-hit').tag,'polyline');
   const event = connections.find(n=>n.attrs['data-connection']==='sequence-event');
   assert.ok(event.children.some(n=>n.attrs.class==='sequence-message-line sequence-event-line'));
@@ -1446,17 +1459,55 @@ test('sequence connections own their line and captions, with hit targets for cal
   assert.ok(defs.children.some(n=>n.attrs.id==='uml-event-arrow-traced'));
 });
 
-test('sequence rows retain unwrapped copy text and their guides stop before the next row', t => {
+test('sequence branch guides span only descendants and stay outside the clickable row', t => {
   const svg=mockSvg(t), content='Complete step description '.repeat(20);
   renderUml(svg,{kind:'sequence',title:'Sequence',participants:[{id:'actor',name:'Actor'}],rows:[
     {id:'first',kind:'note',number:'3.1',depth:1,text:content},
+    {id:'child',kind:'note',number:'3.1.1',depth:2,text:'Nested step'},
+    {id:'nested',kind:'note',number:'3.1.1.1',depth:3,text:'Last step\ncontinued'},
     {id:'second',kind:'note',number:'3.2',depth:1,text:'Next row'},
   ]},null,{detailedSteps:true});
   const rows=svg.children.filter(node=>node.attrs.class==='symbol uml-sequence-note');
   assert.equal(rows[0].dataset.copyText,content);
-  const nextBaseline=rows[1].children.find(node=>node.tag==='text').attrs.y;
-  for (const guide of rows[0].children.filter(node=>node.tag==='line'))
-    assert.ok(guide.attrs.y2<nextBaseline-12);
+  assert.ok(rows.every(row=>!row.children.some(node=>node.tag==='line')));
+  const guides=svg.children.filter(node=>node.attrs.class==='sequence-branch-guide');
+  assert.equal(guides.length,2);
+  for (const [i,guide] of guides.entries()) {
+    assert.equal(svg.children[svg.children.indexOf(guide)-1],rows[i]);
+    assert.equal(guide.attrs.x1,rows[i+1].children.at(-1).attrs.x-10);
+    assert.equal(guide.attrs.y1,rows[i+1].children.find(n=>n.tag==='text').attrs.y-12);
+    assert.equal(guide.attrs.y2,rows[2].children.at(-1).attrs.y+2);
+  }
+});
+
+test('sequence comparison leaves opposite gaps for inserted and deleted steps with wrapped text and attached messages', () => {
+  const note=(id,text=id)=>({id,stepId:id,kind:'note',text});
+  const data=rows=>({kind:'sequence',participants:[],rows});
+  const old=data([note('first'),note('removed','one\ntwo'),note('anchor-old'),note('last')]);
+  const latest=data([note('first'),note('anchor-new'),note('added','a\nb\nc'),
+    {kind:'message',id:'msg',stepId:'added',label:'Call'},note('last','changed\ntext')]);
+  const [a,b]=comparisonSequenceLayouts(old,latest,[['anchor-old','anchor-new']]);
+  const [first,removed,anchor,last]=a.rows;
+  const [otherFirst,otherAnchor,added,message,otherLast]=b.rows;
+  assert.equal(first.y,otherFirst.y);
+  assert.equal(anchor.y,otherAnchor.y);
+  assert.equal(otherAnchor.y-(otherFirst.y+otherFirst.height),removed.height);
+  assert.equal(last.y,otherLast.y);
+  assert.equal(last.y-(anchor.y+anchor.height),added.height);
+  assert.equal(message.y,added.y);
+  assert.equal(a.height,b.height);
+});
+
+test('sequence layout reserves separate space for deep numbering and long descriptions before lifelines', () => {
+  const participants=[{id:'p',x:0}], number='5.2.3.4.2.1.3.1.1.2.1';
+  const short=sequenceLayout({participants,rows:[{kind:'note',text:'Short'}]});
+  const token='x'.repeat(240);
+  const wide=sequenceLayout({participants,rows:[{kind:'note',number,depth:8,text:token}]},{detailedSteps:true});
+  assert.ok(wide.descriptionX>12+number.length*7);
+  assert.ok(wide.participants[0].x>short.participants[0].x);
+  assert.equal(wide.rows[0].lines.join(''),token);
+  for(const line of wide.rows[0].lines)
+    assert.ok(wide.descriptionX+wide.rows[0].indent+line.length*6.4<wide.participants[0].x);
 });
 
 test('long sequence descriptions can be expanded without dropping stored text or message order', () => {

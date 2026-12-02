@@ -68,6 +68,29 @@ test('export clock excludes pauses, survives resume and resets for a new job',as
   assert.equal(job.start(reader).elapsedMs,0);finish();await job.finished;
 });
 
+test('export reuses saved diagrams and opens data sessions only for missing diagrams',async t=>{
+  const base=await mkdtemp(path.join(tmpdir(),'reader-export-cache-'));
+  t.after(()=>rm(base,{recursive:true}));
+  const reader={selection,offline:true,details:new Map([[entries[0].id,detail(entries[0])]])};
+  let sessions=0;
+  const seen=[];
+  const job=new ExportJob(base,(s,b,options)=>exportModel(s,b,{...options,catalog,session:async(_s,_c,fn)=>{
+    sessions++;
+    return fn(async e=>{seen.push(e.id);return detail(e);});
+  }}));
+  job.start(reader);await job.finished;
+  assert.equal(job.state.phase,'complete');
+  assert.deepEqual(seen,['d1']);
+  const first=await readFile(path.join(job.state.path,'State Diagrams','A.md'),'utf8');
+  assert.match(first,/```mermaid/);
+  reader.details.set(entries[1].id,detail(entries[1]));
+  sessions=0;
+  job.start(reader);await job.finished;
+  assert.equal(job.state.phase,'complete');
+  assert.equal(sessions,0);
+  assert.equal(await readFile(path.join(job.state.path,'State Diagrams','A.md'),'utf8'),first);
+});
+
 test('whole model uses fresh diagram list, publishes only on success and resumes completed reads',async t=>{
   const base=await mkdtemp(path.join(tmpdir(),'reader-export-test-'));
   t.after(()=>rm(base,{recursive:true}));

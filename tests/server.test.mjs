@@ -8,8 +8,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Cache } from '../reader.mjs';
+import { compareCopies } from '../model-compare.mjs';
 import { createServer, Reader, currentWindowsIdentity, checkRelease, dataDirectory } from '../server.mjs';
 import { ModelReadError } from '../direct-models.mjs';
+import { loadNativeDetail } from '../native-content.mjs';
 import { diagnosticLog } from '../diagnostic-log.mjs';
 import { selection, diagram, item, snapshot } from './fixture.mjs';
 
@@ -630,6 +632,112 @@ test('online model opening streams native entries, reads details lazily and keep
   assert.equal((await (await fetch(`${base}/api/state`)).json()).count, 2);
 });
 
+test('prefetch shares foreground reads, skips dictionary entries and resumes only missing diagrams', async t => {
+  const {reader,cache}=await setup(t);
+  const target={...selection,modelId:'0001000200000001'};
+  const firstWave=Array.from({length:20},(_,i)=>`diagram-${i}`);
+  const diagrams=[...firstWave,'broken','clicked','last'].map(id=>({...diagram,id,name:id}));
+  const catalog=async (_, {onReady,onBatch})=>{
+    onReady({modelId:target.modelId,contextId:'context'});
+    onBatch([...diagrams,item]);
+    return {complete:true};
+  };
+  const gate=Promise.withResolvers(), calls=[];
+  const failed=Promise.withResolvers();
+  let broken=true;
+  const load=async (_,entry)=>{
+    calls.push(entry.id);
+    if(firstWave.includes(entry.id))await gate.promise;
+    if(entry.id==='broken' && broken)throw new Error('read failed');
+    return {...snapshot.details[0][1],id:entry.id};
+  };
+  await reader.openNative(target,catalog,load,{error(){failed.resolve();}});
+  await reader.job;
+  assert.deepEqual(calls,firstWave);
+  const same=reader.detail(firstWave[0]);
+  await reader.detail('clicked');
+  assert.deepEqual(calls,[...firstWave,'clicked']);
+  gate.resolve();
+  await failed.promise;
+  while(reader.diagramDownloads.saved!==22) await new Promise(resolve=>setTimeout(resolve,10));
+  reader.controller.abort();
+  await Promise.all([same,reader.diagramJob]);
+  assert.ok(calls.includes('broken'));
+  assert.match(reader.state().diagramDownloads.failed[0],/broken.*read failed/);
+  calls.length=0;broken=false;
+  await reader.openNative(target,catalog,load,{error(){}});
+  await reader.job;
+  await reader.diagramJob;
+  assert.deepEqual(calls,['broken']);
+  assert.equal((await cache.load(target)).details.length,23);
+});
+
+test('a diagram that succeeds on its queued retry is saved rather than marked failed',async t=>{
+  const {reader,cache}=await setup(t,{retryDelay:5});
+  let calls=0;
+  await reader.openNative(selection,async (_, {onReady,onBatch})=>{
+    onReady({modelId:'0001000200000001',contextId:'context'});
+    onBatch([diagram]);
+    return {complete:true};
+  },async ()=>{
+    if(++calls<4)throw new Error('Temporary read failure');
+    return snapshot.details[0][1];
+  },{error(){}});
+  await reader.job;
+  await reader.diagramJob;
+  assert.equal(calls,4);
+  assert.deepEqual(reader.state().diagramDownloads,{saved:1,total:1,failed:[]});
+  assert.deepEqual((await cache.load(reader.selection)).details,snapshot.details);
+});
+
+test('native prefetch reuses bounded sessions for successive diagrams',async t=>{
+  const {reader,cache}=await setup(t);
+  let active=0,peak=0;
+  const batches=[];
+  reader.detailSession=async (_selection,_context,consume,options)=>{
+    peak=Math.max(peak,++active);
+    const ids=[];batches.push(ids);
+    assert.equal(options.cacheExportClass,true);
+    try {await consume(async e=>{ids.push(e.id);return {id:e.id,diagram:{symbols:[]}};});}
+    finally {active--;}
+  };
+  const list=Array.from({length:160},(_,i)=>({...diagram,id:String(i)}));
+  await reader.openNative(selection,async (_, {onReady,onBatch})=>{
+    onReady({modelId:'0001000200000001',contextId:'context'});onBatch(list);return {complete:true};
+  },loadNativeDetail,{error(){}});
+  await reader.job;await reader.diagramJob;
+  assert.equal(peak,20);
+  assert.ok(batches.length<40);
+  assert.ok(batches.every(batch=>batch.length<=8));
+  assert.equal(new Set(batches.flat()).size,160);
+  assert.equal((await cache.load(reader.selection)).details.length,160);
+});
+
+test('switching to a local copy aborts the ongoing download and does not start the next one', async t => {
+  const {reader,cache}=await setup(t);
+  await cache.save(snapshot);
+  const calls=[];
+  let signal;
+  await reader.openNative(selection,async (_, {onReady,onBatch})=>{
+    onReady({modelId:'0001000200000001',contextId:'context'});
+    onBatch(Array.from({length:21},(_,i)=>({...diagram,id:`diagram-${i}`})));
+    return {complete:true};
+  },async (_,entry,context,options)=>{
+    calls.push(entry.id);
+    signal=options.signal;
+    await once(signal,'abort');
+    return {id:entry.id,attributes:{unexpected:true}};
+  },{error(){}});
+  await reader.job;
+  const previousJob=reader.diagramJob;
+  await reader.openOffline(selection);
+  await Promise.all([previousJob,reader.diagramJob]);
+  assert.equal(signal.aborted,true);
+  assert.deepEqual(calls,Array.from({length:20},(_,i)=>`diagram-${i}`));
+  assert.deepEqual(reader.state().diagramDownloads,{saved:1,total:1,failed:[]});
+  assert.deepEqual((await reader.detail(diagram.id)).attributes,snapshot.details[0][1].attributes);
+});
+
 test('online refresh keeps the prior native copy until a complete replacement is available', async t => {
   const modelId = '0001000200000001', nativeSelection = { ...selection, modelId };
   let finish;
@@ -740,7 +848,9 @@ test('opening a native local copy reads only missing details online and persists
   const entry = { ...diagram, nativeClass: '_Ent2_UseCaseDiagram', nativeId: '0001000200000001' };
   const result = snapshot.details[0][1];
   let calls = 0, available = false;
-  const { base, post, cache } = await setup(t, {
+  const failed=Promise.withResolvers();
+  const { base, post, cache, reader } = await setup(t, {
+    retryDelay:25,logger:{info(){},error(record){if(record.attempt===2)failed.resolve();}},
     nativeCatalog: () => assert.fail('Unexpected catalog load'),
     nativeDetail: async (selected, object, context) => {
       calls++;
@@ -756,15 +866,17 @@ test('opening a native local copy reads only missing details online and persists
   const open = () => post('/api/open', { ...target, offline: true }, { Origin: base });
   const read = () => fetch(`${base}/api/item/${entry.id}`);
   assert.equal((await open()).status, 200);
-  assert.equal(calls, 0);
-  assert.equal((await read()).status, 503);
+  await failed.promise;
+  assert.equal(calls, 2);
+  assert.ok(reader.state().diagramDownloads.failed[0].includes('Server nie je dostupný.'));
   assert.deepEqual(await cache.load(target), original);
   available = true;
-  assert.deepEqual((await (await read()).json()).detail, result);
+  await reader.diagramJob;
+  assert.deepEqual((await cache.load(target)).details,[[entry.id,result]]);
   available = false;
   assert.equal((await open()).status, 200);
   assert.equal((await (await read()).json()).detail.cached, true);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
 });
 
 test('failed offline selection preserves the previously opened copy', async t => {
@@ -774,6 +886,90 @@ test('failed offline selection preserves the previously opened copy', async t =>
   await assert.rejects(reader.openOffline({ ...selection, model: 'MissingCache' }), /no local copy/);
   assert.deepEqual(reader.selection, selection);
   assert.equal(reader.entries.size, 2);
+});
+
+test('diagram link differences omit unchanged context and preserve duplicate counts',()=>{
+  const copy=names=>({entries:[diagram],details:[[diagram.id,{diagram:{symbols:[]},
+    relations:names.map(name=>({role:'link',item:{type:'Requirement',name}}))}]]});
+  const [change]=compareCopies(copy(['A','B','B','D']),copy(['A','B','C','D','E']));
+  assert.deepEqual(change.rows[0].lines.map(({left,right})=>[left?.at(-1)??null,right?.at(-1)??null]),
+    [['B','C'],[null,'E']]);
+});
+
+test('adding a sequence child highlights the new row, not its unchanged parent',()=>{
+  const copy={entries:[diagram],details:[[diagram.id,{diagram:{symbols:[{id:'p',fields:{Text:'Parent'}}],
+    uml:{kind:'sequence',rows:[{kind:'note',id:'p',text:'Parent',number:'8'}]}}}]]};
+  const newer=structuredClone(copy), d=newer.details[0][1].diagram;
+  d.symbols[0].relations=[{role:'_Ent2_ParentStep_To_ChildStep',item:{id:'c'}}];
+  d.symbols[0].endpoints=[{id:'c'}];
+  d.symbols.push({id:'c',fields:{Text:'Child'}});
+  d.uml.rows.push({kind:'note',id:'c',text:'Child',number:'8.1'});
+  const [change]=compareCopies(copy,newer);
+  assert.deepEqual(change.marks.map(side=>side.map(m=>m.id)),[[],['c']]);
+  assert.ok(change.rows.some(r=>r.label.endsWith(' · Links')));
+  d.uml.rows[0].text='Updated';
+  assert.deepEqual(compareCopies(copy,newer)[0].marks.map(side=>side.map(m=>m.id)),[['p'],['p','c']]);
+});
+
+test('inserting a sequence step highlights only the numbers of otherwise unchanged steps and descendants',()=>{
+  const copy=steps=>({entries:[diagram],details:[[diagram.id,{diagram:{
+    symbols:steps.map(([id,,text])=>({id,fields:{Text:text}})),
+    uml:{kind:'sequence',rows:steps.map(([id,number,text])=>({id,kind:'note',number,text,depth:number.split('.').length-1}))}
+  }}]]});
+  const left=copy([['p','6.9','Parent'],['c','6.9.1','Child'],['e','6.9.2','Old text']]);
+  const right=copy([['n','6.9','Inserted'],['p','6.10','Parent'],['c','6.10.1','Child'],['e','6.10.2','Edited text']]);
+  const [change]=compareCopies(left,right);
+  assert.deepEqual(change.marks.map(side=>side.map(m=>[m.id,m.numberOnly?'number':m.whole?'row':'other'])),[
+    [['p','number'],['c','number'],['e','row']],
+    [['p','number'],['c','number'],['e','row'],['n','row']]
+  ]);
+  const moved=copy([['p','7','Parent'],['c','7.1','Child'],['e','7.2','Edited text']]);
+  const [movedChange]=compareCopies(left,moved);
+  for(const side of movedChange.marks) {
+    assert.deepEqual(side.filter(m=>m.numberOnly).map(m=>m.id),['p','c']);
+    assert.deepEqual(side.filter(m=>m.whole).map(m=>m.id),['e']);
+  }
+});
+
+test('copied SQD with regenerated IDs pairs repeated steps in context rather than marking both copies wholesale',()=>{
+  const copy=(prefix,texts)=>{
+    const rows=texts.map((text,i)=>({kind:'note',id:prefix+i,number:String(i+1),text}));
+    return {entries:[diagram],details:[[diagram.id,{diagram:{symbols:rows.map(r=>({id:r.id,fields:{Type:'Step',Text:r.text}})),
+      uml:{kind:'sequence',rows}}}]]};
+  };
+  const [change]=compareCopies(copy('a',['First','End','Second','End']),copy('b',['First','End','Inserted','Second','End']));
+  assert.deepEqual(change.sequenceAliases,[['a0','b0'],['a1','b1'],['a2','b3'],['a3','b4']]);
+  assert.deepEqual(change.marks.map(side=>side.filter(m=>m.whole).map(m=>m.id)),[[],['b2']]);
+});
+
+test('comparison only reads complete local copies; ignores layout but reports rewiring and changed attributes',async t=>{
+  const {base,post,reader,cache}=await setup(t);
+  const left=structuredClone(snapshot), right=structuredClone(snapshot);
+  right.selection.model='Second';
+  const compare=()=>post('/api/compare',{left:left.selection,right:right.selection},{Origin:base});
+  const source=left.details[0][1].diagram.symbols[0];
+  source.endpoints=[{id:'one'}];
+  const target=right.details[0][1].diagram.symbols[0];
+  target.id='two';target.endpoints=[{id:'two'}];target.fields.Position='300 400';
+  await cache.save(left);
+  await cache.save({...right,details:[]});
+  assert.deepEqual((await (await fetch(base+'/api/history')).json()).map(x=>x.comparable).sort(),[false,true]);
+  assert.equal((await compare()).status,409);
+  await cache.save({...right,complete:false});
+  assert.equal((await compare()).status,409);
+  await cache.save(right);
+  assert.deepEqual(await (await compare()).json(),[]);
+  target.endpoints=[{id:'different',name:'New destination',type:'Class'}];
+  target.fields.Text='Updated';
+  const extra={...diagram,id:'new',name:'Added diagram'};
+  right.entries.push(extra);right.details.push([extra.id,{diagram:{symbols:[]}}]);
+  await cache.save(right);
+  const changes=await (await compare()).json();
+  assert.deepEqual(changes.map(c=>c.status),['Added','Changed']);
+  const rows=changes[1].rows;
+  assert.ok(rows.some(r=>r.label.endsWith('Endpoints') && r.right.includes('New destination')));
+  assert.ok(rows.some(r=>r.label.endsWith('Text') && r.left===null && r.right==='Updated'));
+  assert.equal(reader.selection,null);
 });
 
 test('rejects invalid requests, cross-origin access, DNS rebinding and arbitrary file paths', async t => {
