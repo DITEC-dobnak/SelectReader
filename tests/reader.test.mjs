@@ -7,6 +7,26 @@ import { Cache, identity, normalize, search, validateId, validateSelection } fro
 import { Diagram, geometry, numbers } from '../web/diagram.mjs';
 import { runInNewContext } from 'node:vm';
 
+test('window title follows model changes after the native window is registered', async () => {
+  const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
+  const doc = {title:'Select Reader [registration]'}, state = {};
+  const render = runInNewContext(source.slice(source.indexOf('function renderState()'),
+    source.indexOf('  const indexing =',source.indexOf('function renderState()'))) + '}\nrenderState;',
+    {state,document:doc,desktopPage:true});
+  state.selection = {repository:'First',model:'One'};
+  render();
+  assert.equal(doc.title,'Select Reader [registration]');
+  state.windowRegistered = true;
+  render();
+  assert.equal(doc.title,'First / One');
+  state.selection = {repository:'Second',model:'Two'};
+  render();
+  assert.equal(doc.title,'Second / Two');
+  state.selection = null;
+  render();
+  assert.equal(doc.title,'Select Reader');
+});
+
 test('model history shows repository/model and only dates the local copy, to the minute', async () => {
   const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
   const button = runInNewContext(
@@ -59,7 +79,7 @@ test('update notice downloads the advertised setup and opens its exact release w
   const refresh = runInNewContext(
     source.slice(source.indexOf('async function refreshReleaseNotice('), source.indexOf("$('check-updates').addEventListener(")) +
     '\nrefreshReleaseNotice;',
-    {$:id=>controls.get(id), window:{open:(...args)=>opened.push(args)}, api:async (...args)=>{
+    {$:id=>controls.get(id), desktopPage:null, handle:action=>action, window:{open:(...args)=>opened.push(args)}, api:async (...args)=>{
       requests.push(args);
       return {current:'1.5.0', available};
     }},

@@ -23,6 +23,7 @@ public sealed class ReaderTray : IDisposable
     Process server;
     readonly bool portable;
     readonly HashSet<IntPtr> windows = new HashSet<IntPtr>();
+    readonly Dictionary<IntPtr, Guid> registeredPages = new Dictionary<IntPtr, Guid>();
     bool sawWindow, sentClose;
 
     delegate bool WindowVisitor(IntPtr hwnd, IntPtr data);
@@ -32,18 +33,30 @@ public sealed class ReaderTray : IDisposable
 
     void CheckWindows()
     {
-        string title = "Select Reader [" + server.Id + "]";
+        string title = "Select Reader [" + server.Id + ":";
         var current = new HashSet<IntPtr>();
         var text = new StringBuilder(512);
         EnumWindows(delegate(IntPtr hwnd, IntPtr unused) {
             if (IsWindowVisible(hwnd)) {
                 // Remember the HWND through a reload or a temporary change of caption.
                 if (windows.Contains(hwnd)) current.Add(hwnd);
-                else if (GetWindowText(hwnd, text, text.Capacity) > 0 &&
-                    text.ToString().StartsWith(title, StringComparison.Ordinal)) current.Add(hwnd);
+                if (GetWindowText(hwnd, text, text.Capacity) > 0) {
+                    string caption = text.ToString();
+                    Guid page, previous;
+                    if (caption.StartsWith(title, StringComparison.Ordinal) && caption.Length > title.Length + 36 &&
+                        caption[title.Length + 36] == ']' && Guid.TryParseExact(caption.Substring(title.Length, 36), "D", out page)) {
+                        current.Add(hwnd);
+                        if (!registeredPages.TryGetValue(hwnd, out previous) || previous != page) {
+                            try { server.StandardInput.WriteLine("window-seen " + page); }
+                            catch (IOException) { if (!server.HasExited) throw; return true; }
+                            registeredPages[hwnd] = page;
+                        }
+                    }
+                }
             }
             return true;
         }, IntPtr.Zero);
+        foreach (var hwnd in windows) if (!current.Contains(hwnd)) registeredPages.Remove(hwnd);
         windows.Clear();
         windows.UnionWith(current);
         if (windows.Count != 0) sawWindow = true;
@@ -99,6 +112,7 @@ public sealed class ReaderTray : IDisposable
     void Launch(bool open)
     {
         windows.Clear();
+        registeredPages.Clear();
         sawWindow = sentClose = false;
         string node = portable ? Path.Combine(Environment.CurrentDirectory, "runtime", "node.exe") : "node.exe";
         var start = new ProcessStartInfo(node, "server.mjs --serve" + (portable ? " --desktop-mode" : "") +

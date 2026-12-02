@@ -3,6 +3,7 @@
 ## v1.6.0 - 2.12.2026
 
 - Added side-by-side comparison of local models.
+- Added support for opening multiple models in separate windows.
 - Added diagram printing.
 - Local copies now download diagrams in the background for faster browsing and offline comparison.
 - Improved sequence diagram readability.

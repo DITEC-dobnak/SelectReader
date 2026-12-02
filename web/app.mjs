@@ -839,8 +839,9 @@ document.addEventListener('contextmenu',event=>{
 window.addEventListener('resize',()=>closeContextMenu(false));
 
 async function api(url, data) {
-  const response = await fetch(url, data === undefined ? undefined : {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  const headers = {'X-Reader-Window':windowId};
+  const response = await fetch(url, data === undefined ? {headers} : {
+    method: 'POST', headers: { ...headers,'Content-Type': 'application/json' }, body: JSON.stringify(data),
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
@@ -875,7 +876,12 @@ function loadFavorites() {
   favorites = new Set(values);
 }
 
-const viewId = crypto.randomUUID();
+const desktopPage = /^Select Reader \[\d+:([0-9a-f-]{36})\]$/.exec(document.title);
+const viewId = desktopPage?.[1] ?? crypto.randomUUID();
+// A reload reconnects to the same reader. A new (even duplicated) tab gets its own.
+const reloading = performance.getEntriesByType('navigation')[0]?.type === 'reload';
+const windowId = (reloading && sessionStorage.getItem('select-reader:window')) || viewId;
+sessionStorage.setItem('select-reader:window',windowId);
 let desktopWindows;
 let leaving = false;
 let exportActive = false, exportStarting = false;
@@ -889,7 +895,7 @@ window.addEventListener('pagehide', event => {
   leaving = true;
   clearTimeout(pollTimer);
   navigator.sendBeacon('/api/reader/leave', new Blob([JSON.stringify({
-    view:viewId, desktopClose:!!state?.desktop, confirmedExport:exportActive || exportStarting
+    view:viewId, windowId, desktopClose:!!state?.desktop, confirmedExport:exportActive || exportStarting
   })], {type:'application/json'}));
 });
 async function poll() {
@@ -930,6 +936,9 @@ async function poll() {
 
 function renderState() {
   const selection = state.selection, status = state.status;
+  // Keep the bootstrap caption until the launcher is tracking this native window.
+  if (!desktopPage || state.windowRegistered)
+    document.title = selection ? `${selection.repository} / ${selection.model}` : 'Select Reader';
   const indexing = !!selection && !state.offline && status.phase === 'loading';
   $('catalog-loading').hidden = !indexing;
   if (indexing) setText('catalog-progress', `Loading catalog${status.current ? ` · ${status.current}` : '…'}`);
@@ -2710,9 +2719,14 @@ async function refreshReleaseNotice(force = false) {
   $('release-notice').hidden = !available;
   return available;
 }
-$('release-download').addEventListener('click', () => {
+$('release-download').addEventListener('click', handle(async event => {
+  if (desktopPage) {
+    event.preventDefault();
+    await api('/api/update/download',{version:$('release-version').textContent});
+    return;
+  }
   window.open($('release-download').dataset.releaseUrl, '_blank', 'noopener,noreferrer');
-});
+}));
 $('check-updates').addEventListener('click',handle(async () => {
   const button = $('check-updates');
   if (button.disabled) return;

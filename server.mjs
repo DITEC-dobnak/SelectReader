@@ -1,6 +1,8 @@
 import http from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createInterface } from 'node:readline';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
@@ -375,16 +377,32 @@ export async function checkRelease(currentVersion, fetchRelease = fetch) {
   return difference > 0 ? latest : null;
 }
 
-export function createServer(reader, cache, {
+export function createServer(defaultReader, cache, {
   port = 4317, directList = listDatastores, prepareLogin = prepareAuthentication, checkLogin = verifyCredentials,
   identityProvider = currentWindowsIdentity, windowsConnect = authenticateWindowsShare, logger = console,
   directModels = listModels, releaseProvider = checkRelease,
+  openBrowserUrl = url => new Promise((resolve,reject) => {
+    const child = spawn('explorer.exe',[url],{stdio:'ignore',windowsHide:true});
+    child.once('error',reject);
+    child.once('spawn',()=>{child.unref();resolve();});
+  }),
   nativeCatalog = loadNativeCatalog, nativeDetail = loadNativeDetail,
   markdownExport = new ExportJob(path.join(dataDirectory(), 'exports')),
   folderPicker = chooseExportFolder, folderOpener = openExportFolder,
-  onExit, idleMs = 15000, desktop = false, desktopIdleMs = 2000,
+  onExit, idleMs = 15000, desktop = false, desktopIdleMs = 2000, registeredPages = new Set(),
 } = {}) {
   const views = new Set();
+  const windows = new Map();
+  const defaultWindow = {reader:defaultReader};
+  let exportWindow = defaultWindow;
+  function disposeWindow(id, context) {
+    clearTimeout(context.releaseTimer);
+    context.reader.cancelRetry();
+    context.reader.generation++;
+    context.reader.controller?.abort();
+    windows.delete(id);
+    if (context === exportWindow && !markdownExport.state.active) exportWindow = defaultWindow;
+  }
   let packageInfo;
   let releaseCheck, nextReleaseCheck = 0;
   let releaseChecking = false;
@@ -436,7 +454,7 @@ export function createServer(reader, cache, {
     }, delay);
     desktopTimer.unref();
   };
-  let selectedExportFolder = null, pickingFolder = false;
+  let pickingFolder = false;
   const json = (response, status, value) => {
     response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     response.end(JSON.stringify(value));
@@ -453,6 +471,18 @@ export function createServer(reader, cache, {
         return json(response, 403, { error: 'Request origin not allowed.' });
       const url = new URL(request.url, `http://127.0.0.1:${activePort}`);
       if (ending) return json(response, 503, {error:'Reader is shutting down.'});
+      const id = request.headers['x-reader-window'];
+      let context = defaultWindow;
+      if (id !== undefined) {
+        if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id))
+          return json(response,400,{error:'Invalid window identifier.'});
+        context = windows.get(id);
+        if (!context) {
+          context = {reader:new Reader(cache)};
+          windows.set(id,context);
+        }
+      }
+      const reader = context.reader;
       if (request.method === 'GET') {
         if (url.pathname === '/api/update') {
           return json(response, 200, await releaseStatus());
@@ -471,6 +501,8 @@ export function createServer(reader, cache, {
           return response.write('retry: 300\n\n');
         }
         if (url.pathname === '/api/state') {
+          clearTimeout(context.releaseTimer);
+          context.page = url.searchParams.get('view');
           if (onExit && url.searchParams.has('view')) {
             if (request.headers['sec-fetch-site'] !== 'same-origin') return json(response,403,{error:'The local interface is required.'});
             const view = url.searchParams.get('view');
@@ -478,7 +510,8 @@ export function createServer(reader, cache, {
             views.add(view);
             cancelIdle();
           }
-          return json(response, 200, { ...reader.state(), markdownExport: markdownExport.state, lifecycle: !!onExit, desktop });
+          return json(response, 200, { ...reader.state(), markdownExport: context===exportWindow ? markdownExport.state : {phase:'idle'}, lifecycle: !!onExit, desktop,
+            windowRegistered: registeredPages.has(url.searchParams.get('view')) });
         }
         if (url.pathname === '/api/current-identity') {
           const identity = await identityProvider();
@@ -519,7 +552,7 @@ export function createServer(reader, cache, {
         if (asset) {
           let data = await readFile(path.join(root, 'web', asset[0]));
           if (desktop && asset[0] === 'index.html')
-            data = data.toString('utf8').replace('<title>Select Reader</title>', `<title>Select Reader [${process.pid}]</title>`);
+            data = data.toString('utf8').replace('<title>Select Reader</title>', `<title>Select Reader [${process.pid}:${randomUUID()}]</title>`);
           response.writeHead(200, { 'Content-Type': `${asset[1]}; charset=utf-8`, 'Cache-Control': 'no-cache' });
           return response.end(data);
         }
@@ -528,13 +561,33 @@ export function createServer(reader, cache, {
       if (request.method !== 'POST') return json(response, 405, { error: 'Unsupported method.' });
       if (!request.headers['content-type']?.startsWith('application/json')) return json(response, 415, { error: 'application/json is required.' });
       const input = await body(request);
+      if (desktop && url.pathname === '/api/update/download') {
+        if (!origins.includes(request.headers.origin)) return json(response,403,{error:'Open updates from the local interface.'});
+        const {available} = await releaseStatus();
+        if (!available || !/^\d+\.\d+\.\d+$/.test(available) || available!==input?.version)
+          return json(response,409,{error:'The available release has changed. Check for updates again.'});
+        const releases = 'https://github.com/DITEC-dobnak/SelectReader/releases';
+        await openBrowserUrl(`${releases}/tag/v${available}`);
+        await openBrowserUrl(`${releases}/download/v${available}/SelectReader-Setup-${available}-win-x64.exe`);
+        return json(response,200,{opened:true});
+      }
       if (url.pathname === '/api/update') {
         if (!origins.includes(request.headers.origin)) return json(response,403,{error:'Check for updates from the local interface.'});
         return json(response,200,await releaseStatus(true));
       }
-      if (onExit && url.pathname === '/api/reader/leave') {
+      if (url.pathname === '/api/reader/leave') {
         if (!origins.includes(request.headers.origin)) return json(response,403,{error:'The local interface is required.'});
-        if (views.delete(input?.view)) {
+        registeredPages.delete(input?.view);
+        const departed = windows.get(input.windowId);
+        if (departed && departed.page === input.view) {
+          clearTimeout(departed.releaseTimer);
+          departed.releaseTimer = setTimeout(()=>{
+            if (departed===exportWindow && input.confirmedExport && markdownExport.state.active) markdownExport.cancel();
+            disposeWindow(input.windowId,departed);
+          },15000);
+          departed.releaseTimer.unref();
+        }
+        if (onExit && views.delete(input?.view)) {
           const desktopClose = desktop && input.desktopClose === true;
           scheduleIdle(desktopClose, desktopClose && input.confirmedExport === true);
         }
@@ -565,6 +618,9 @@ export function createServer(reader, cache, {
       if (url.pathname === '/api/cache/remove') {
         if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Delete the copy from the local interface.' });
         const selection = validateSelection(input);
+        if ([defaultWindow,...windows.values()].some(other => other!==context && other.reader.selection &&
+            identity(other.reader.selection)===identity(selection)))
+          return json(response,409,{error:'This model is open in another window. Close it there before deleting the local copy.'});
         if (reader.selection && identity(reader.selection) === identity(selection)) {
           if (!input.closeActive) return json(response, 409, { error: 'The copy belongs to an open model. Confirm closing it first.' });
           reader.cancelRetry();
@@ -586,19 +642,26 @@ export function createServer(reader, cache, {
           pickingFolder = true;
           try {
             const folder = await folderPicker();
-            if (folder) selectedExportFolder = folder;
+            if (folder) context.selectedExportFolder = folder;
             return json(response, 200, {folder});
           } finally { pickingFolder = false; }
         }
-        if (url.pathname.endsWith('/cancel')) markdownExport.cancel();
+        if (url.pathname.endsWith('/cancel')) {
+          if (context!==exportWindow) return json(response,409,{error:'This window has no export to cancel.'});
+          markdownExport.cancel();
+        }
         else {
-          if (input.folder && input.folder !== selectedExportFolder)
+          if (input.folder && input.folder !== context.selectedExportFolder)
             return json(response, 400, {error:'Select the destination folder again.'});
           if (url.pathname.endsWith('/open-folder')) {
             await folderOpener(input.folder || markdownExport.base, !input.folder);
             return json(response, 200, {opened:true});
           }
+          if (markdownExport.state.active && context!==exportWindow)
+            return json(response,409,{error:'An export is running in another window.'});
+          if (input.resume && context!==exportWindow) return json(response,409,{error:'This window has no export to resume.'});
           markdownExport.start(reader, input.resume === true, input.folder || markdownExport.base);
+          exportWindow = context;
           logger.info?.({event:'export-start'});
           markdownExport.finished?.then(() => {
             const phase = markdownExport.state.phase;
@@ -700,7 +763,10 @@ export function createServer(reader, cache, {
       json(response, status, { error: error.message });
     }
   });
-  server.once('close', () => clearTimeout(idleTimer));
+  server.once('close', () => {
+    clearTimeout(idleTimer);
+    for (const [id,context] of windows) disposeWindow(id,context);
+  });
   if (desktop && onExit) {
     server.once('listening', () => waitForDesktop(60000));
     server.once('close', () => clearTimeout(desktopTimer));
@@ -728,7 +794,8 @@ async function main(logger) {
       if (packaged) process.exit(process.exitCode);
     });
   };
-  const server = createServer(reader, cache, {logger, desktop: packaged, markdownExport, onExit:shutdown});
+  const registeredPages = new Set();
+  const server = createServer(reader, cache, {logger, desktop: packaged, markdownExport, onExit:shutdown, registeredPages});
   server.once('close', () => logger.info({event:'reader-closed'}));
   let retriedBind = false;
   server.on('error', async error => {
@@ -754,11 +821,10 @@ async function main(logger) {
   });
   server.once('listening', () => {
     if (packaged) {
-      process.stdin.setEncoding('utf8');
-      let command='';
-      process.stdin.on('data', chunk => {
-        command+=chunk;
-        if (command.trim() !== 'last-window-closed' || !server.listening) return;
+      createInterface({input:process.stdin}).on('line', command => {
+        const seen = /^window-seen ([0-9a-f-]{36})$/.exec(command);
+        if (seen) { registeredPages.add(seen[1]); return; }
+        if (command !== 'last-window-closed' || !server.listening) return;
         logger.info({event:'desktop-last-window-closed'});
         markdownExport.cancel();
         shutdown('stop');

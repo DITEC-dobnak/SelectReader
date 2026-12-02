@@ -33,6 +33,42 @@ async function setup(t, options = {}) {
   return { reader, cache, server, base, post };
 }
 
+test('two windows browse different models and reconnect independently after reload', async t => {
+  const {base,post,cache} = await setup(t);
+  const second = {...selection,model:'Second model'};
+  await cache.save(snapshot);
+  await cache.save({...snapshot,selection:second,entries:[{...diagram,name:'Second diagram'}],details:[]});
+  const a = {'X-Reader-Window':crypto.randomUUID(),Origin:base};
+  const b = {'X-Reader-Window':crypto.randomUUID(),Origin:base};
+  const get = async (url,headers) => (await fetch(base+url,{headers})).json();
+  const page = crypto.randomUUID();
+  await get(`/api/state?view=${page}`,a);
+  assert.equal((await post('/api/open',{...selection,offline:true},a)).status,200);
+  assert.equal((await get('/api/state',b)).selection,null);
+  assert.equal((await post('/api/open',{...second,offline:true},b)).status,200);
+  assert.equal((await get('/api/search?kind=diagrams&type=*',a)).items[0].name,diagram.name);
+  assert.equal((await get('/api/search?kind=diagrams&type=*',b)).items[0].name,'Second diagram');
+  assert.equal((await fetch(`${base}/api/item/${item.id}`,{headers:b})).status,404);
+  assert.equal((await post('/api/cache/remove',{...selection,closeActive:true},b)).status,409);
+  await post('/api/reader/leave',{view:page,windowId:a['X-Reader-Window']},{Origin:base});
+  assert.equal((await get(`/api/state?view=${crypto.randomUUID()}`,a)).selection.model,selection.model);
+  assert.equal((await get('/api/state',b)).selection.model,second.model);
+});
+
+test('desktop update hands only the advertised release and setup to the default browser',async t=>{
+  const opened=[];
+  const {base,post}=await setup(t,{desktop:true,releaseProvider:async()=>'1.7.0',openBrowserUrl:url=>opened.push(url)});
+  const route='/api/update/download', headers={Origin:base};
+  assert.equal((await post(route,{version:'1.7.0'})).status,403);
+  assert.equal((await post(route,{version:'1.6.1'},headers)).status,409);
+  assert.deepEqual(opened,[]);
+  assert.equal((await post(route,{version:'1.7.0'},headers)).status,200);
+  assert.deepEqual(opened,[
+    'https://github.com/DITEC-dobnak/SelectReader/releases/tag/v1.7.0',
+    'https://github.com/DITEC-dobnak/SelectReader/releases/download/v1.7.0/SelectReader-Setup-1.7.0-win-x64.exe',
+  ]);
+});
+
 test('installed builds separate persistent data from binaries while portable builds keep local data', async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'select-reader-install-test-'));
   t.after(() => rm(directory, {recursive:true, force:true}));
@@ -380,6 +416,26 @@ test('desktop last close waits briefly for reload and cancels a confirmed export
   job.state.active=false;
   await wait(100);
   assert.deepEqual(exits,['stop']);
+});
+
+test('closing one model window keeps the other usable until its own last close', async t => {
+  const {base,post,server,cache}=await setup(t,{desktop:true,desktopIdleMs:30,onExit:()=>server.close()});
+  const windows=[crypto.randomUUID(),crypto.randomUUID()];
+  const headers=id=>({Origin:base,'Sec-Fetch-Site':'same-origin','X-Reader-Window':id});
+  for (const [i,id] of windows.entries()) {
+    const model={...selection,model:`Model ${i}`};
+    await cache.save({...snapshot,selection:model});
+    await fetch(`${base}/api/state?view=${id}`,{headers:headers(id)});
+    assert.equal((await post('/api/open',{...model,offline:true},headers(id))).status,200);
+  }
+  const leave=id=>post('/api/reader/leave',{view:id,windowId:id,desktopClose:true},{Origin:base});
+  await leave(windows[0]);
+  await new Promise(resolve=>setTimeout(resolve,100));
+  const remaining=await fetch(`${base}/api/state?view=${windows[1]}`,{headers:headers(windows[1])});
+  assert.equal((await remaining.json()).selection.model,'Model 1');
+  const closed=once(server,'close',{signal:AbortSignal.timeout(3000)});
+  await leave(windows[1]);
+  await closed;
 });
 
 test('desktop close does not cancel an export without confirmation or while another view remains', async t => {
