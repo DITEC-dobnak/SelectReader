@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { connect } from 'node:net';
 import { once } from 'node:events';
 import { mkdtemp, rm, access, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -318,6 +319,20 @@ test('silent or sleeping tabs survive idle timeout; only explicit last leave sch
   const c=await connect();job.state.active=false;
   await wait(120);assert.deepEqual(exits,[]);
   await c();await wait(160);assert.deepEqual(exits,['stop']);
+});
+
+test('desktop last close releases the listener even with an unfinished browser connection', async t => {
+  const {base,post,server}=await setup(t,{desktop:true,desktopIdleMs:20,onExit:()=>server.close()});
+  const view=crypto.randomUUID();
+  await (await fetch(`${base}/api/state?view=${view}`,{headers:{'Sec-Fetch-Site':'same-origin'}})).json();
+  const socket=connect(server.address().port,'127.0.0.1');
+  try {
+    await once(socket,'connect');
+    socket.write('GET / HTTP/1.1\r\n');
+    const closed=once(server,'close',{signal:AbortSignal.timeout(3000)});
+    await post('/api/reader/leave',{view,desktopClose:true},{Origin:base});
+    await closed;
+  } finally { socket.destroy(); }
 });
 
 test('desktop last close waits briefly for reload and cancels a confirmed export before stopping', async t => {

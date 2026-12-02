@@ -338,6 +338,8 @@ export function createServer(reader, cache, {
     ending = true;
     clearTimeout(idleTimer);
     onExit(command);
+    // A browser preconnect or unfinished request can otherwise keep server.close() waiting.
+    server.closeAllConnections();
   };
   const scheduleIdle = (desktopClose = false, confirmedExport = false) => {
     clearTimeout(idleTimer);
