@@ -634,9 +634,9 @@ async function main(logger) {
   function openWindow() {
     if (!desktop && !process.argv.includes('--open')) return;
     const url = 'http://127.0.0.1:4317';
-    const args = desktop ? [`--app=${url}`, '--start-maximized', '--no-first-run', '--no-default-browser-check',
+    const args = desktop ? [`--app=${url}`, '--new-window', '--start-maximized', '--no-first-run', '--no-default-browser-check',
       `--user-data-dir=${path.join(process.env.LOCALAPPDATA, 'SelectReader', 'Edge')}`] : [url];
-    const child = spawn(edge || 'explorer.exe', args, { stdio: 'ignore', windowsHide: !desktop });
+    const child = spawn(edge || 'explorer.exe', args, { stdio: 'ignore', detached: !!desktop, windowsHide: !desktop });
     child.on('error', error => {
       console.error(`Could not open the window: ${error.message}`);
       logger.error({event:'window-open-failed',code:error.code});
