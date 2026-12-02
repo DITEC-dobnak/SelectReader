@@ -204,6 +204,7 @@
   <dialog id="picker" closedby="any">
     <form id="picker-form">
       <div class="dialog-heading"><div><h2>Open model</h2></div><button id="close-picker" type="button" aria-label="Close dialog" title="Close dialog"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m4 4 12 12M16 4 4 16"/></svg></button></div>
+      <section id="history-section" hidden><h3>Local copies</h3><div id="history"></div></section>
       <section id="recent-section" hidden><h3>Recently opened · open online</h3><div id="recent-models"></div></section>
       <label class="field">Server<input id="server" list="servers" placeholder="Server name" required autocomplete="off"><datalist id="servers"></datalist></label>
       <label class="field">Repository<select id="repository" required disabled><option value="">Load repositories first</option></select></label>
@@ -211,7 +212,6 @@
       <button id="open-model" type="submit" class="primary" disabled>Open model</button>
       <div id="picker-status" class="muted" role="status"></div>
       <div id="picker-error" class="error" role="alert" hidden></div>
-      <section id="history-section" hidden><h3>Local copies</h3><p>Saved details are available offline. Reader loads missing details from the server.</p><div id="history"></div></section>
       <details class="authentication" aria-labelledby="diagnostics-heading" hidden>
         <summary id="diagnostics-heading">Diagnostics</summary>
       <details class="authentication"><summary>Windows connection diagnostics</summary>

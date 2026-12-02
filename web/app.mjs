@@ -1678,6 +1678,13 @@ async function inspectDiagramElement(id, link, stage=mainStage, loaded=null, loc
       }
     }
     const properties = inspectorProperties(detail.attributes);
+    if (detail.diagram) {
+      const {changedAt, changedBy} = detail.diagram.history ?? {};
+      const line = document.createElement('small');
+      const values = [changedAt && formatTime(changedAt), changedBy].filter(Boolean);
+      line.textContent = `Last changed: ${values.join(', ') || 'Not available'}`;
+      panel.append(line);
+    }
     panel.append(properties);
     const relations = document.createElement('details'), label = document.createElement('summary');
     label.textContent = `All relationships (${detail.relations.length})`;
@@ -1708,8 +1715,8 @@ async function inspectDiagramElement(id, link, stage=mainStage, loaded=null, loc
     }
     if (link === 'sequence' || link === 'callers') {
       const section=document.createElement('section'), heading=document.createElement('h3'), list=document.createElement('div');
-      heading.textContent='Links';
-      list.textContent='Loading links…';
+      heading.textContent='Referenced by';
+      list.textContent='Loading references…';
       section.append(heading,list);
       panel.insertBefore(section,properties);
       try {
@@ -1718,7 +1725,7 @@ async function inspectDiagramElement(id, link, stage=mainStage, loaded=null, loc
         list.replaceChildren(...callers.map(diagramLink));
         if(!callers.length)list.textContent='No SQD references this target through a probe.';
       } catch(error) {
-        if(current())list.textContent=`Could not load links: ${error.message}`;
+        if(current())list.textContent=`Could not load references: ${error.message}`;
       }
     }
   } catch (error) {

@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.5.1 - 2.12.2026
+
+- Added **Last changed on** and **Last changed by** to diagram details.
+- The **Open model** dialog now lists local copies first, above recently opened online models.
+
 ## v1.5.0 - 1.12.2026
 
 - Added a per-user Windows installer with Start menu and optional desktop shortcuts, in-place upgrades and uninstallation.

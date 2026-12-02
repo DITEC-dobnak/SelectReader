@@ -188,6 +188,32 @@ export async function readNativeRelationships(exchange, identity, entry, context
   ]), contextId);
 }
 
+export async function readDiagramHistory(exchange, identity, entry, contextId, decodeText = displayText) {
+  // Enabler OSOGET: version output, no lock, no requested model attributes.
+  const opcode = 0x36;
+  const packet = requestFrame(opcode, Buffer.concat([
+    scalar(2, Buffer.from(identity, 'utf8')), objectFields(entry), scalar(0x3a, Buffer.from(' ')),
+    scalar(0x3e, Buffer.from('X')), scalar(0x3d, Buffer.from('V')), scalar(0x30, Buffer.from('T')),
+  ]), contextId);
+  const root = fields(frameBody(await exchange(packet), opcode), 0, { skipGroups: true });
+  if (root.get(10)?.toString('hex') !== entry.nativeId ||
+      (root.has(2) && root.get(2).toString('utf8').toLowerCase() !== identity.toLowerCase()))
+    throw new Error('The history response does not match the requested object or user.');
+  const date = root.get(0x44), author = root.get(0x45);
+  let changedAt = null;
+  if (date) {
+    if (date.length !== 8) throw new Error('Invalid diagram history timestamp.');
+    const days = date.readDoubleBE();
+    if (days !== 0) {
+      // Enabler DateParam: UTC days since 1899-12-30; zero denotes no date.
+      const time = new Date(Math.round((days - 25569) * 86400000));
+      if (!Number.isFinite(time.getTime())) throw new Error('Invalid diagram history timestamp.');
+      changedAt = time.toISOString();
+    }
+  }
+  return { changedAt, changedBy: author?.length ? decodeText(author).trim() || null : null };
+}
+
 export async function readOrderedRelationships(exchange, identity, entry, contextId, role, targetClass) {
   return readGroups(exchange, identity, 0x47, Buffer.concat([
     scalar(2, Buffer.from(identity, 'utf8')), objectFields(entry),
@@ -436,6 +462,14 @@ export async function withNativeDetails(selection, context, action, { exportMode
       if (stateData) detail.warnings.push(...stateData.warnings);
       diagram = { symbols:stateData?.symbols ?? symbols, ...(uml ? { uml, schemaVersion: 3 } : {}),
         ...(stateData ? {schemaVersion:1} : {}), ...(tableData ? { tableData } : {}) };
+      if (!exportMode) {
+        try {
+          diagram.history = await readDiagramHistory(exchange, identity, entry, contextId, decodeText);
+        } catch (error) {
+          if (options.signal?.aborted) throw error;
+          detail.warnings.push(`Diagram history could not be loaded: ${error.message}`);
+        }
+      }
     }
     return { id: entry.id, ...detail, ...(diagram ? { diagram } : {}), cached: false,
       loadedAt: new Date().toISOString(), sourceMs: Math.round(performance.now() - start) };

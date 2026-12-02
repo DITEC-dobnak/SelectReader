@@ -6,6 +6,8 @@ Používateľské rozhranie, nápovedy a hlásenia aplikácie sú v angličtine.
 
 Dátumy v aplikácii majú formát `d.m.yyyy` bez úvodných núl, časy sú 24-hodinové bez AM/PM.
 
+V detaile samotného diagramu riadok **Last changed** zobrazuje čas a autora poslednej zmeny vybranej verzie v SA. Nie je to čas uloženia lokálnej kópie. Pri staršej kópii použi **Refresh** s pripojením na server; načítané údaje potom zostanú dostupné aj offline.
+
 ## Changelog
 
 Verzia vedľa názvu aplikácie je odkaz na modal **Changelog** s históriou zmien. Zdrojom je verzovaný súbor [CHANGELOG.md](CHANGELOG.md), ktorý sa zobrazuje aj na GitHube a je pribalený do prenosnej aplikácie, takže modal funguje offline. Najnovšie zmeny patria hore pod **Unreleased**; pri vydaní túto sekciu premenuj na `vX.Y.Z - d.m.yyyy` a staršie sekcie ponechaj pod ňou.

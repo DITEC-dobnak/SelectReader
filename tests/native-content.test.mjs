@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeNativeAttributes, decodeNativeRelationships, readGroups, readNativeLongValue, loadNativeDetail, loadNativeCatalog, modelContext } from '../native-content.mjs';
+import { decodeNativeAttributes, decodeNativeRelationships, readDiagramHistory, readGroups, readNativeLongValue, loadNativeDetail, loadNativeCatalog, modelContext } from '../native-content.mjs';
 import { datastoreTextCodec, documentText, rtfText } from '../native-text.mjs';
 import { fields, scalar } from '../direct-broker.mjs';
 import { list, string, integer, reply, negotiation } from './protocol-fixture.mjs';
@@ -14,6 +14,24 @@ const entry = { nativeClass: '_Ent2_UCDUseCase', nativeName: '00000000-0000-0000
 const row = parts => fields(Buffer.concat(parts));
 const attribute = (name, type, value) => row([string(6, name), string(0x25, `ON${type}U`), ...(value ? [scalar(0x1e, value)] : [])]);
 const long = value => { const buffer = Buffer.alloc(4); buffer.writeInt32BE(value); return buffer; };
+
+test('reads version history, not creation fields or the active user', async () => {
+  const date = Buffer.alloc(8);
+  date.writeDoubleBE(25569.5);
+  const id = Buffer.from(entry.nativeId, 'hex');
+  const exchange = async packet => {
+    assert.equal(packet.readUInt16BE(6), 0x36);
+    assert.deepEqual(packet.subarray(8,16), context);
+    assert.deepEqual(fields(packet.subarray(40)).get(10), id);
+    return reply(0x36, Buffer.concat([scalar(10,id), string(2,user), string(0x43,'Creator'),
+      scalar(0x44,date), scalar(0x45,Buffer.from('8a61626cf36e61','hex'))]));
+  };
+  assert.deepEqual(await readDiagramHistory(exchange,user,entry,context,datastoreTextCodec('WESTERN')),
+    {changedAt:'1970-01-01T12:00:00.000Z',changedBy:'Šablóna'});
+  const empty = async () => reply(0x36,Buffer.concat([scalar(10,id), scalar(0x44,Buffer.alloc(8))]));
+  assert.deepEqual(await readDiagramHistory(empty,user,entry,context), {changedAt:null,changedBy:null});
+  await assert.rejects(readDiagramHistory(empty,user,{...entry,nativeId:'0001000200000002'},context),/does not match/);
+});
 
 test('decodes actual numeric symbol arrays without mistaking the coordinate count for a point', () => {
   const rows = [

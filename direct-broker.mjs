@@ -12,6 +12,7 @@ const NEGOTIATE = 0x0093;
 const CATALOG = 0x00fe;
 const LOGIN_CONTEXTS = 0x00ce;
 const USER_IDENT = 0x0102;
+const OBJECT_GET = 0x0036;
 const MODEL_LIST = 0x0037;
 const CLASS_LIST = 0x0016;
 const ATTRIBUTE_LIST = 0x003d;
@@ -52,7 +53,7 @@ export function values(tag, parts) {
 }
 
 export function requestFrame(opcode, body, contextId) {
-  if (![NEGOTIATE, CATALOG, LOGIN_CONTEXTS, USER_IDENT, MODEL_LIST, CLASS_LIST, ATTRIBUTE_LIST, ATTRIBUTE_GET, RELATIONSHIP_LIST, ORDERED_RELATIONSHIP_LIST, CLASS_RELATIONSHIP_LIST, CONTEXT_GET, CONTEXT_SELECT].includes(opcode))
+  if (![NEGOTIATE, CATALOG, LOGIN_CONTEXTS, USER_IDENT, OBJECT_GET, MODEL_LIST, CLASS_LIST, ATTRIBUTE_LIST, ATTRIBUTE_GET, RELATIONSHIP_LIST, ORDERED_RELATIONSHIP_LIST, CLASS_RELATIONSHIP_LIST, CONTEXT_GET, CONTEXT_SELECT].includes(opcode))
     throw new Error('Only explicit read-only metadata and credential-verification operations are allowed.');
   if (HEADER_SIZE + body.length > 65535) throw new Error('Broker request exceeds the supported frame size.');
   const header = Buffer.alloc(HEADER_SIZE);
