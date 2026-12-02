@@ -23,7 +23,6 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-AppMutex=Local\SelectReader.Desktop
 CloseApplications=no
 UninstallDisplayIcon={app}\SelectReader.exe
 SetupIconFile=SelectReader.ico
@@ -37,6 +36,7 @@ WizardStyle=modern
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; Flags: unchecked
 
 [Files]
+Source: "Stop-InstalledReader.ps1"; Flags: dontcopy
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [INI]
@@ -51,3 +51,33 @@ Filename: "{app}\SelectReader.exe"; Description: "Launch Select Reader"; Flags: 
 
 [UninstallDelete]
 Type: files; Name: "{app}\SelectReader.install.ini"
+
+[Code]
+const
+  ReaderMutex = 'Local\SelectReader.Desktop';
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExitCode: Integer;
+begin
+  Result := '';
+  if not CheckForMutexes(ReaderMutex) then Exit;
+  ExtractTemporaryFile('Stop-InstalledReader.ps1');
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{tmp}\Stop-InstalledReader.ps1') + '"',
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    Result := 'Could not start the Reader shutdown helper. Close Select Reader and retry.'
+  else if ExitCode = 2 then
+    Result := 'Finish or stop the Reader export and close the folder picker, then retry.'
+  else if (ExitCode <> 0) or CheckForMutexes(ReaderMutex) then
+    Result := 'Select Reader is still running. Close it and retry.';
+  if Result <> '' then Log(Result);
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := not CheckForMutexes(ReaderMutex);
+  if not Result then
+    SuppressibleMsgBox('Close Select Reader before uninstalling.', mbError, MB_OK, IDOK);
+end;

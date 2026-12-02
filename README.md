@@ -23,7 +23,7 @@ Verzia vedľa názvu aplikácie je odkaz na modal **Changelog** s históriou zmi
 
 Inštalátor nevyžaduje administrátorské práva. Predvolene nainštaluje aplikáciu do `%LOCALAPPDATA%\Programs\Select Reader`; môžeš vybrať iný priečinok. Vytvorí odkaz v ponuke Štart a voliteľne aj na ploche.
 
-Pri aktualizácii ukonči Reader a spusti nový inštalátor. Nájde pôvodný inštalačný priečinok aktuálneho používateľa a prepíše programové súbory. Ak Reader ešte beží, inštalátor ťa vyzve na jeho ukončenie; export násilne neprerušuje. Kliknutie na **Download new version** v upozornení začne sťahovať setup EXE a zároveň otvorí stránku konkrétneho vydania na GitHube. Aplikácia nič sama neinštaluje.
+Pri aktualizácii spusti nový inštalátor. Ak nainštalovaný Reader ešte beží na pozadí, inštalátor ho pred prepísaním súborov požiada o ukončenie a počká, kým sa uvoľní. Ak prebieha export alebo je otvorený výber priečinka, dokonči export alebo ho zastav, zavri výber priečinka a zopakuj pokus. Iné procesy inštalátor násilne neukončuje. Kliknutie na **Download new version** v upozornení začne sťahovať setup EXE a zároveň otvorí stránku konkrétneho vydania na GitHube. Aplikácia nič sama neinštaluje.
 
 Nainštalovaná verzia ukladá lokálne modely do `%LOCALAPPDATA%\SelectReader\Data\.cache`, logy do `Data\logs` a predvolené exporty do `Data\exports`. Aktualizácia ani odinštalovanie tieto dáta nemažú. Nastavenia rozhrania zostávajú v existujúcom profile Edge `%LOCALAPPDATA%\SelectReader\Edge`.
 
