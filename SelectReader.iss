@@ -32,6 +32,9 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 
+[Messages]
+ReadyLabel2a=Click Install to continue. Setup will close the installed Select Reader, forcibly if necessary. Finish any active export before continuing.
+
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; Flags: unchecked
 
@@ -61,17 +64,16 @@ var
   ExitCode: Integer;
 begin
   Result := '';
-  if not CheckForMutexes(ReaderMutex) then Exit;
+  { An orphaned runtime can still lock node.exe after the launcher mutex disappears. }
+  if not FileExists(ExpandConstant('{app}\SelectReader.install.ini')) then Exit;
   ExtractTemporaryFile('Stop-InstalledReader.ps1');
   if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
     ExpandConstant('{tmp}\Stop-InstalledReader.ps1') + '"',
     ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then
     Result := 'Could not start the Reader shutdown helper. Close Select Reader and retry.'
-  else if ExitCode = 2 then
-    Result := 'Finish or stop the Reader export and close the folder picker, then retry.'
-  else if (ExitCode <> 0) or CheckForMutexes(ReaderMutex) then
-    Result := 'Select Reader is still running. Close it and retry.';
+  else if ExitCode <> 0 then
+    Result := 'Could not stop the installed Select Reader processes. Close them and retry.';
   if Result <> '' then Log(Result);
 end;
 

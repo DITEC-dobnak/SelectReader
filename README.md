@@ -23,7 +23,7 @@ Verzia vedľa názvu aplikácie je odkaz na modal **Changelog** s históriou zmi
 
 Inštalátor nevyžaduje administrátorské práva. Predvolene nainštaluje aplikáciu do `%LOCALAPPDATA%\Programs\Select Reader`; môžeš vybrať iný priečinok. Vytvorí odkaz v ponuke Štart a voliteľne aj na ploche.
 
-Pri aktualizácii spusti nový inštalátor. Ak nainštalovaný Reader ešte beží na pozadí, inštalátor ho pred prepísaním súborov požiada o ukončenie a počká, kým sa uvoľní. Ak prebieha export alebo je otvorený výber priečinka, dokonči export alebo ho zastav, zavri výber priečinka a zopakuj pokus. Iné procesy inštalátor násilne neukončuje. Kliknutie na **Download new version** v upozornení začne sťahovať setup EXE a zároveň otvorí stránku konkrétneho vydania na GitHube. Aplikácia nič sama neinštaluje.
+Pred aktualizáciou dokonči export. Inštalátor najprv požiada bežiaci Reader o riadne ukončenie. Ak to nestačí, pred prepísaním súborov vynúti ukončenie spúšťača aj jeho `runtime\node.exe`, a to aj vtedy, keď už okno ani spúšťač nebeží. Nedokončený export sa tým môže prerušiť. Ukončuje iba procesy z aktualizovaného priečinka v aktuálnej relácii Windows, nie ostatné procesy Node.js. Kliknutie na **Download new version** v upozornení začne sťahovať setup EXE a zároveň otvorí stránku konkrétneho vydania na GitHube. Aplikácia nič sama neinštaluje.
 
 Nainštalovaná verzia ukladá lokálne modely do `%LOCALAPPDATA%\SelectReader\Data\.cache`, logy do `Data\logs` a predvolené exporty do `Data\exports`. Aktualizácia ani odinštalovanie tieto dáta nemažú. Nastavenia rozhrania zostávajú v existujúcom profile Edge `%LOCALAPPDATA%\SelectReader\Edge`.
 
