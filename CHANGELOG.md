@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Closing the last desktop window now shuts down Reader even if Edge fails to notify it that the window closed.
+
 ## v1.5.1 - 2.12.2026
 
 - Added **Last changed on** and **Last changed by** to diagram details.

@@ -333,18 +333,22 @@ export function createServer(reader, cache, {
     }
     return { available: await releaseCheck, current: (await packageInfo).version };
   };
-  let idleTimer, ending = false;
+  const desktopSessions = new Set();
+  let idleTimer, desktopTimer, ending = false;
+  const cancelIdle = () => { clearTimeout(idleTimer); idleTimer = null; };
   const finish = command => {
     ending = true;
-    clearTimeout(idleTimer);
+    cancelIdle();
+    clearTimeout(desktopTimer);
     onExit(command);
     // A browser preconnect or unfinished request can otherwise keep server.close() waiting.
     server.closeAllConnections();
   };
   const scheduleIdle = (desktopClose = false, confirmedExport = false) => {
-    clearTimeout(idleTimer);
+    cancelIdle();
     if (ending || views.size) return;
     idleTimer = setTimeout(() => {
+      idleTimer = null;
       if (markdownExport.state.active && confirmedExport) {
         markdownExport.cancel();
         confirmedExport = false;
@@ -355,6 +359,17 @@ export function createServer(reader, cache, {
     idleTimer.unref();
   };
   let checkingCredentials = false;
+  // Edge can close without sending pagehide. Its shared worker lives only as long
+  // as at least one Reader window, including minimized windows.
+  const waitForDesktop = delay => {
+    clearTimeout(desktopTimer);
+    if (ending || desktopSessions.size) return;
+    desktopTimer = setTimeout(() => {
+      views.clear();
+      if (!idleTimer) scheduleIdle(true);
+    }, delay);
+    desktopTimer.unref();
+  };
   let selectedExportFolder = null, pickingFolder = false;
   const json = (response, status, value) => {
     response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -377,13 +392,25 @@ export function createServer(reader, cache, {
           return json(response, 200, await releaseStatus());
         }
         if (url.pathname === '/api/health') return json(response, 200, { app: 'select-architect-reader', version: 2, transport: 'direct-tcp' });
+        if (desktop && onExit && url.pathname === '/api/reader/windows') {
+          if (request.headers['sec-fetch-site'] !== 'same-origin') return json(response,403,{error:'The local interface is required.'});
+          clearTimeout(desktopTimer);
+          cancelIdle();
+          desktopSessions.add(response);
+          response.once('close', () => {
+            desktopSessions.delete(response);
+            waitForDesktop(desktopIdleMs);
+          });
+          response.writeHead(200, {'Content-Type':'text/event-stream','Cache-Control':'no-store'});
+          return response.write('retry: 300\n\n');
+        }
         if (url.pathname === '/api/state') {
           if (onExit && url.searchParams.has('view')) {
             if (request.headers['sec-fetch-site'] !== 'same-origin') return json(response,403,{error:'The local interface is required.'});
             const view = url.searchParams.get('view');
             if (!/^[0-9a-f-]{36}$/i.test(view)) return json(response,400,{error:'Invalid tab identifier.'});
             views.add(view);
-            clearTimeout(idleTimer);
+            cancelIdle();
           }
           return json(response, 200, { ...reader.state(), markdownExport: markdownExport.state, lifecycle: !!onExit, desktop });
         }
@@ -420,6 +447,7 @@ export function createServer(reader, cache, {
           '/searchable-select.mjs': ['searchable-select.mjs', 'text/javascript'],
           '/changelog.mjs': ['changelog.mjs', 'text/javascript'],
           '/tab-order.mjs': ['tab-order.mjs', 'text/javascript'],
+          '/desktop-windows.js': ['desktop-windows.js', 'text/javascript'],
         };
         const asset = assets[url.pathname];
         if (asset) {
@@ -590,6 +618,10 @@ export function createServer(reader, cache, {
     }
   });
   server.once('close', () => clearTimeout(idleTimer));
+  if (desktop && onExit) {
+    server.once('listening', () => waitForDesktop(60000));
+    server.once('close', () => clearTimeout(desktopTimer));
+  }
   return server;
 }
 

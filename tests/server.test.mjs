@@ -321,6 +321,29 @@ test('silent or sleeping tabs survive idle timeout; only explicit last leave sch
   await c();await wait(160);assert.deepEqual(exits,['stop']);
 });
 
+test('desktop releases its listener after the windows connection disappears without a leave beacon', async t => {
+  const {base,server}=await setup(t,{desktop:true,desktopIdleMs:60,onExit:()=>server.close()});
+  const headers={'Sec-Fetch-Site':'same-origin'};
+  const session=async()=> {
+    const controller=new AbortController();
+    try {
+      const response=await fetch(`${base}/api/reader/windows`,{headers,signal:controller.signal});
+      assert.equal(response.status,200);
+      return controller;
+    } catch (error) { controller.abort(); throw error; }
+  };
+  await (await fetch(`${base}/api/state?view=${crypto.randomUUID()}`,{headers})).json();
+  (await session()).abort();
+  const reconnected=await session();
+  try {
+    await new Promise(resolve=>setTimeout(resolve,200));
+    assert.equal(server.listening,true);
+    const closed=once(server,'close',{signal:AbortSignal.timeout(3000)});
+    reconnected.abort();
+    await closed;
+  } finally { reconnected.abort(); }
+});
+
 test('desktop last close releases the listener even with an unfinished browser connection', async t => {
   const {base,post,server}=await setup(t,{desktop:true,desktopIdleMs:20,onExit:()=>server.close()});
   const view=crypto.randomUUID();

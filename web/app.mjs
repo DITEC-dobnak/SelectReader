@@ -840,6 +840,7 @@ function loadFavorites() {
 }
 
 const viewId = crypto.randomUUID();
+let desktopWindows;
 let leaving = false;
 let exportActive = false, exportStarting = false;
 window.addEventListener('beforeunload', event => {
@@ -860,6 +861,7 @@ async function poll() {
   clearTimeout(pollTimer);
   try {
     const next = await api(`/api/state?view=${viewId}`);
+    if (next.desktop && !leaving) desktopWindows ??= new SharedWorker('/desktop-windows.js');
     const changed = !state || state.count !== next.count || state.detailCount !== next.detailCount ||
       state.status.phase !== next.status.phase;
     const modelChanged = JSON.stringify(state?.selection) !== JSON.stringify(next.selection) || state?.offline !== next.offline;
