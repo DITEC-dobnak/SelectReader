@@ -552,6 +552,7 @@ export function createServer(defaultReader, cache, {
           return json(response, 200, search(reader.entries, reader.details, {
             query: url.searchParams.get('q') ?? '', kind: kind === 'relationships' ? '' : kind,
             type: kind === 'diagrams' && type === '*' ? '' : type ?? '', offset, limit: Infinity,
+            showAttributes: url.searchParams.get('attributes') !== 'false', showOperations: url.searchParams.get('operations') !== 'false',
           }));
         }
         if (url.pathname.startsWith('/api/item/')) {

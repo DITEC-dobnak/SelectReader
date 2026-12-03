@@ -146,6 +146,9 @@ select { border: 1px solid var(--border); border-radius: 6px; padding: 8px; back
 :is(#results,#compare-list) .result:hover, :is(#results,#compare-list) .result[aria-current=true] { background: color-mix(in srgb, var(--accent) 15%, transparent); }
 :is(#results,#compare-list) .result:focus-visible { outline-offset: -2px; }
 .result-text { min-width: 0; overflow-wrap: anywhere; }
+.result-snippet { display: block; opacity: .8; }
+#results .result-text mark { color: inherit; background: color-mix(in srgb, var(--accent) 32%, transparent); border-radius: 2px; }
+.result-heading { margin: 10px 4px 4px; font-size: 12px; }
 .diagram-type-icon { display: inline-flex; align-items: center; flex: 0 0 16px; vertical-align: middle; user-select: none; }
 .diagram-type-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .result-class { color: #2861ad; }

@@ -598,7 +598,7 @@ export function comparisonSequenceLayouts(left,right,aliases=[]) {
   return layouts;
 }
 
-function memberLabel(member, operation, signature) {
+export function memberLabel(member, operation, signature) {
   if (!operation) return `${member.name}${member.type ? `: ${member.type}` : ''}${member.initial || member.defaultValue ? ` = ${member.initial || member.defaultValue}` : ''}${member.optional ? ' {optional}' : ''}`;
   return `${member.name}${signature ? `(${member.parameters.join(', ')})${member.type ? `: ${member.type}` : ''}` : '()'}`;
 }
@@ -609,6 +609,11 @@ const attributeVisibilityFields = {
   2: 'ViewPackagedAttributes',
   3: 'ViewPublicAttributes',
 };
+
+export function visibleClassAttribute(attribute,fields,showAssociatedAttributes) {
+  if (showAssociatedAttributes) return true;
+  return !attribute.isAssociated && fields[attributeVisibilityFields[attribute.access]] !== 'false';
+}
 
 // A shared vertical span allows side-to-side ports, even when the tops differ.
 // A stored bend can also join the side of one class to the top/bottom of another.
@@ -1146,7 +1151,13 @@ function classDiagram(svg, data, onOpen, symbols) {
   }
   for (const { x, y, width, height, wrapped } of noteBoxes) {
     svg.append(element('rect', { x, y, width, height, fill: '#fffbe8', stroke: '#c4b878' }));
-    wrapped.forEach((line, index) => text(svg, line, x + 15, y + 24 + index * 20, { 'text-anchor': 'start' }));
+    const caption = text(svg,'',x+15,y+24,{'text-anchor':'start'});
+    caption.dataset.wrapped = 'true';
+    wrapped.forEach((line,index)=>{
+      const span = element('tspan',{x:x+15,y:y+24+index*20});
+      span.textContent = line;
+      caption.append(span);
+    });
   }
   let top = 0, bottom = y + 20;
   for (const [a,b] of used) {
@@ -1295,12 +1306,7 @@ export function renderUml(svg, data, onOpen, options = {}) {
     const symbols = new Map((options.symbols ?? []).map(symbol => [symbol.id, symbol.fields ?? {}]));
     const visible = {...data, classes:data.classes.map(c => {
       const fields = symbols.get(c.id) ?? {};
-      const attributes = c.attributes.filter(attribute => {
-        if (attribute.isAssociated && !showAssociatedAttributes) return false;
-        if (showAssociatedAttributes) return true;
-        const visibility = attributeVisibilityFields[attribute.access];
-        return !visibility || fields[visibility] !== 'false';
-      });
+      const attributes = c.attributes.filter(attribute => visibleClassAttribute(attribute,fields,showAssociatedAttributes));
       return {...c, attributes, operations:options.showOperations === false ? [] : c.operations};
     })};
     return classDiagram(svg, visible, onOpen, options.symbols ?? []);

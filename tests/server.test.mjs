@@ -48,6 +48,11 @@ test('two windows browse different models and reconnect independently after relo
   assert.equal((await post('/api/open',{...second,offline:true},b)).status,200);
   assert.equal((await get('/api/search?kind=diagrams&type=*',a)).items[0].name,diagram.name);
   assert.equal((await get('/api/search?kind=diagrams&type=*',b)).items[0].name,'Second diagram');
+  const search = '/api/search?kind=diagrams&type=*&q=pouzivatela';
+  const hit = await get(search,a);
+  assert.equal(hit.total,1);
+  assert.deepEqual(hit.content[diagram.id],{count:1,snippet:'Prihlásenie používateľa',byName:false});
+  assert.equal((await get(search,b)).total,0);
   assert.equal((await fetch(`${base}/api/item/${item.id}`,{headers:b})).status,404);
   assert.equal((await post('/api/cache/remove',{...selection,closeActive:true},b)).status,409);
   await post('/api/reader/leave',{view:page,windowId:a['X-Reader-Window']},{Origin:base});

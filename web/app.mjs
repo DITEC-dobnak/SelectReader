@@ -1,4 +1,4 @@
-import { Diagram } from './diagram.mjs';
+import { Diagram, textMatches } from './diagram.mjs';
 import { comparisonSequenceLayouts, descriptionText } from './uml.mjs';
 import { groupRelationshipCategories, groupRelationshipChildren } from './relationships.mjs';
 import { searchableSelect } from './searchable-select.mjs';
@@ -116,6 +116,7 @@ const defaultDiagramType = 'Object Sequence Diagram';
 let state = null, kind = 'diagrams', preferredType = defaultDiagramType, selectedId = null, selectedEntry = null;
 let repositories = [], discoveredServer = '', searchSequence = 0, detailSequence = 0, favoriteOnly = false;
 let items = [], favorites = new Set(), pollTimer, searchTimer;
+let diagramHits = null, resultQuery = '';
 let relationshipRoot = null, relationshipRootKey = '', relationshipRootPromise = null, relationshipTreeRendered = false;
 let relationshipCategory = 'Requirements';
 let preparedAuthentication = null, authenticationGeneration = 0, authenticationBusy = false;
@@ -1149,9 +1150,15 @@ async function runSearch() {
   }
   const type = activeCatalogType();
   const params = new URLSearchParams({ q: $('search').value, kind, type });
+  if (kind === 'diagrams' && params.get('q').trim()) {
+    params.set('attributes', String(localStorage.getItem('select-reader:show-associated-attributes') !== 'false'));
+    params.set('operations', String(localStorage.getItem('select-reader:show-operations') !== 'false'));
+  }
   const result = type ? await api(`/api/search?${params}`) : { total: 0, items: [] };
   if (sequence !== searchSequence) return;
   items = result.items;
+  diagramHits = result.content ?? null;
+  resultQuery = params.get('q').trim();
   $('result-count').textContent = state?.selection ? `${result.total.toLocaleString('en-US')} results` : 'Choose a model';
   $('search-time').textContent = state?.selection ? `${Math.round(performance.now() - started)} ms` : '';
   renderResults();
@@ -1168,14 +1175,23 @@ function renderResults() {
   relationshipTreeRendered = false;
   const fragment = document.createDocumentFragment();
   const visible = favoriteOnly ? items.filter(item => favorites.has(item.id)) : items;
-  for (const entry of visible) {
+  function appendResult(entry, hit) {
     const button = document.createElement('button');
     button.className = 'result';
     button.dataset.entryId = entry.id;
     button.setAttribute('aria-current', String(entry.id === selectedId));
     const name = document.createElement('span');
     name.className = 'result-text';
-    name.textContent = `${favorites.has(entry.id) ? '★ ' : ''}${entry.name || '(unnamed)'}`;
+    if (favorites.has(entry.id)) name.append('★ ');
+    const title = entry.name || '(unnamed)';
+    appendMatchText(name,title,!hit && diagramHits ? resultQuery : '');
+    if (hit) {
+      const snippet = document.createElement('small');
+      snippet.className = 'result-snippet';
+      appendMatchText(snippet,hit.snippet,resultQuery);
+      if (hit.count > 1) snippet.append(` · +${hit.count-1} more`);
+      name.append(snippet);
+    }
     const mark = diagramTypeIcon(entry.type);
     if (mark) {
       mark.setAttribute('aria-hidden', 'true');
@@ -1184,13 +1200,31 @@ function renderResults() {
     button.append(name);
     button.setAttribute('aria-label', `${name.textContent}, ${entry.type}`);
     button.title = entry.path;
-    button.addEventListener('click', () => openDetail(entry.id, entry));
+    const query = resultQuery;
+    button.addEventListener('click', handle(async () => {
+      if (await openDetail(entry.id,entry) && hit && selectedId === entry.id) {
+        const input = $('diagram-search');
+        input.value = query;
+        setDiagramSearchVisible(input,true);
+        updateDiagramSearch(diagram,input,$('diagram-matches'),true);
+      }
+    }));
     if (/\bdiagram$/i.test(entry.type)) {
       dragToCompare(button,entry);
       bindDiagramMenu(button,entry);
     }
     fragment.append(button);
   }
+  if (diagramHits && kind === 'diagrams') {
+    for (const [heading,content] of [['Diagram names',false],['Inside diagrams',true]]) {
+      const group = visible.filter(e=>content ? diagramHits[e.id] : !diagramHits[e.id] || diagramHits[e.id].byName);
+      const label = document.createElement('h3');
+      label.className = 'result-heading';
+      label.textContent = `${heading} (${group.length})`;
+      fragment.append(label);
+      for (const entry of group) appendResult(entry,content && diagramHits[entry.id]);
+    }
+  } else for (const entry of visible) appendResult(entry);
   if (!visible.length) {
     const empty = document.createElement('p');
     empty.className = 'empty-list';
@@ -1199,6 +1233,17 @@ function renderResults() {
     fragment.append(empty);
   }
   $('results').replaceChildren(fragment);
+}
+
+function appendMatchText(parent,text,query) {
+  let offset = 0;
+  for (const [start,end] of textMatches(text,query)) {
+    const mark = document.createElement('mark');
+    mark.textContent = text.slice(start,end+1);
+    parent.append(text.slice(offset,start),mark);
+    offset = end+1;
+  }
+  parent.append(text.slice(offset));
 }
 
 function relationshipKey() {
@@ -2497,6 +2542,7 @@ const syncCatalogSearchClear = setupSearchClear($('search'));
 const syncCompareSearchClear = setupSearchClear($('compare-search'));
 $('search').addEventListener('input', () => {
   clearTimeout(searchTimer);
+  ++searchSequence;
   searchTimer = setTimeout(handle(() => runSearch()), 120);
 });
 $('type-filter').addEventListener('change', handle(() => {
@@ -2525,6 +2571,7 @@ for (const button of document.querySelectorAll('[data-kind]')) {
     kind = button.dataset.kind;
     preferredType = kind === 'diagrams' ? defaultDiagramType : '';
     items = [];
+    diagramHits = null;
     relationshipTreeRendered = false;
     $('results').replaceChildren();
     $('result-count').textContent = 'Loading…';
@@ -2553,12 +2600,12 @@ $('favorite').addEventListener('click', handle(async () => toggleFavorite(select
 $('zoom-in').addEventListener('click', () => diagram.zoom(1 / 1.25));
 $('zoom-out').addEventListener('click', () => diagram.zoom(1.25));
 $('fit').addEventListener('click', () => diagram.fit());
-function updateDiagramSearch(view, input, matches) {
+function updateDiagramSearch(view, input, matches, insideOnly = false) {
   const search = diagramSearches.get(input);
   search.clearTimer();
   search.syncClear();
   try {
-    const count = view.find(input.value);
+    const count = view.find(input.value,insideOnly);
     const first = count ? view.nextMatch(1) : null;
     matches.textContent = first ? `${first.index} / ${first.total}` : input.value ? `${count} matches` : '';
     for (const button of input.closest('.diagram-toolbar').querySelectorAll('[data-search-direction]')) {
@@ -2655,6 +2702,7 @@ function setupDiagramSearch(view, input, matches) {
       localStorage.setItem(key,String(checkbox.checked));
       view.render(view.data);
       updateDiagramSearch(view,input,matches);
+      if (kind === 'diagrams' && $('search').value.trim()) handle(runSearch)();
     });
   const move = direction => {
     const result = view.nextMatch(direction);

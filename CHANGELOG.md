@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.6.2 - 3.12.2026
+
+- You can now search inside locally saved diagrams from the left sidebar.
+
 ## v1.6.1 - 3.12.2026
 
 - Opening a model online now saves a separate local copy, so you can compare changes even when the version on the server stays the same. Copies are named `Repository / Model _YYMMDD`; additional downloads on the same day get `_v2`, `_v3`, and so on.

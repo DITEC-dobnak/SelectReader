@@ -9,6 +9,10 @@ Z [najnovšieho vydania](https://github.com/DITEC-dobnak/SelectReader/releases/l
 - **Inštalátor:** spusti `SelectReader-Setup-…-win-x64.exe` a postupuj podľa pokynov. Po inštalácii otvor **Select Reader** z ponuky Štart.
 - **Prenosná verzia:** rozbaľ celý ZIP do priečinka, do ktorého máš právo zapisovať, a spusti `SelectReader.exe`.
 
+## Vyhľadávanie v diagramoch
+
+V záložke **Diagrams** zadaj text do vyhľadávača vľavo hore. **Diagram names** sú zhody v názvoch, **Inside diagrams** sú zhody v texte uložených diagramov. Počet pri nadpise označuje diagramy. Kliknutím na ukážku otvoríš diagram s vyhľadaným textom; šípkami prejdeš na ďalšie výskyty. Hľadanie rešpektuje vybraný typ diagramu aj po vymazaní dotazu. Ak chceš hľadať vo všetkých typoch, vyber **All**.
+
 ## Porovnanie zmien toho istého modelu
 
 Každé nové stiahnutie vytvorí samostatnú lokálnu kópiu s názvom `repozitár / model _YYMMDD` podľa miestneho dátumu, napríklad `Analýzy / Platby _261203`. V **Open model → Local copies** klikni na pero vedľa **×**, ak chceš názov zmeniť. Názov na serveri sa nezmení. Pred porovnaním počkaj, kým sa stiahnu všetky diagramy oboch kópií.

@@ -499,6 +499,19 @@ test('diagram filtering matches names, not the shared model path or loaded prope
   assert.equal(search(entries,details,{query:'prihlasky'}).total,2);
 });
 
+test('diagram search counts each diagram once and refreshes content matches when a saved detail changes', () => {
+  const entry = {id:'d',type:'Class Diagram',name:'Žiadosť'};
+  const entries = new Map([['d',entry]]);
+  const detail = text=>({diagram:{uml:{kind:'class',classes:[],edges:[],notes:[{text}]}}});
+  const details = new Map([['d',detail('Žiadosť / žiadosť')]]);
+  const find = query=>search(entries,details,{kind:'diagrams',query});
+  assert.deepEqual(find('ziadost'),{total:1,items:[entry],content:{d:{byName:true,count:2,snippet:'Žiadosť / žiadosť'}}});
+  details.set('d',detail('Overenie platby'));
+  assert.deepEqual(find('ziadost').content,{});
+  assert.equal(find('overenieplatby').content.d.byName,false);
+  assert.deepEqual(find(''),{total:1,items:[entry]});
+});
+
 test('selection identity isolates server, repository and model and prevents invalid inputs', () => {
   assert.equal(identity(selection), identity({ ...selection, server: 'SERVER' }));
   assert.notEqual(identity(selection), identity({ ...selection, repository: 'other' }));

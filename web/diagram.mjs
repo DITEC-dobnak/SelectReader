@@ -52,7 +52,7 @@ const tableSymbol = symbol => ['_Ent2_TRDTable','_Ent2_TRDView'].includes(symbol
 const tableRelationship = symbol => symbol.nativeClass === '_Ent2_TRDRelationship';
 const tableHeader = 120, tableRow = 58;
 
-function tableColumnLabel(column, fields) {
+export function tableColumnLabel(column, fields) {
   if (fields.ViewShowColumnSignature === 'true' && column.expression) return `${column.name} = ${column.expression}`;
   return `${column.name}${fields.ViewShowColumnSignature === 'true' && column.type ? `: ${column.type}` : ''}`;
 }
@@ -429,7 +429,7 @@ function svgElement(tag, attributes = {}) {
   return element;
 }
 
-function diagramLabel(fields) {
+export function diagramLabel(fields) {
   const label = fields['Dictionary Item Name'] || fields.Name || '';
   return fields.ViewShowName === 'false' || /^(?:(?:Start|End|Intermediate)Event|Gateway|SequenceFlow|MessageFlow|Association|Transition)\d+$/i.test(label)
     ? '' : label;
@@ -454,6 +454,7 @@ function diagramTextLayout(label, width, fontFamily = '"Segoe UI", sans-serif', 
 function diagramText(group, label, x, y, width, attributes = {}, layout) {
   layout ??= diagramTextLayout(label,width,attributes['font-family'],attributes['font-weight']);
   const text = svgElement('text',{x,y,'font-size':40,...attributes});
+  text.dataset.wrapped = 'true';
   for (const [index,line] of layout.lines.entries()) {
     const span = svgElement('tspan',{x,dy:index ? 44 : 0});
     span.textContent = line;
@@ -1015,6 +1016,7 @@ export class Diagram {
       const fontSize = Math.max(Math.min(g.height / 5, g.width / 12), Math.min(g.width, g.height) / 10);
       const lines = wrap(label, Math.max(8, Math.floor(g.width / (fontSize * .55)))).slice(0, 6);
       const text = svgElement('text', { x: g.x + g.width / 2, y: g.y + g.height * (/actor/i.test(type) ? .95 : .5) - (lines.length - 1) * fontSize * .6, 'font-size': fontSize });
+      text.dataset.wrapped = 'true';
       lines.forEach((line, index) => {
         const span = svgElement('tspan', { x: g.x + g.width / 2, dy: index ? fontSize * 1.2 : 0 });
         span.textContent = line;
@@ -1143,13 +1145,14 @@ export class Diagram {
     this.box = [this.box[0] + this.box[2] * (1 - factor) * ratio, this.box[1] + this.box[3] * (1 - factor) * vertical, width, this.box[3] * factor];
     this.update();
   }
-  find(query) {
+  find(query,insideOnly = false) {
     for (const rect of this.svg.querySelectorAll('.diagram-search-hit')) rect.remove();
     this.matches = [];
     this.matchIndex = -1;
     if (!normalized(query).trim()) return 0;
     const highlights = [];
     for (const text of this.svg.querySelectorAll('text')) {
+      if (insideOnly && text.dataset.target === 'current') continue;
       const count = text.getNumberOfChars();
       let offset = 0, fullText = '';
       const ranges = [], breaks = [];

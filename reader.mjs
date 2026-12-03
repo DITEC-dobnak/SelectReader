@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { cp, mkdir, readFile, rename, readdir, unlink, writeFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { diagramLabel, tableColumnLabel, textMatches } from './web/diagram.mjs';
+import { displayedAssociationEnds, memberLabel, sequenceLayout, visibleClassAttribute } from './web/uml.mjs';
 
 export function normalize(value) {
   return String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('sk');
@@ -25,6 +27,78 @@ export function readyToCompare(copy) {
 }
 
 const textIndex = new WeakMap();
+const diagramIndex = new WeakMap();
+const compact = value => normalize(value).replace(/\s+/g, '');
+
+function* diagramLabels({uml, symbols = [], tableData},showAttributes,showOperations) {
+  if (uml?.kind === 'sequence') {
+    const layout = sequenceLayout(uml, {detailedSteps:true});
+    for (const p of layout.participants) if (!p.systemBoundary) {
+      for (const s of [p.stereotype,...(p.custom ?? [])]) if (s) yield `«${s}»`;
+      yield p.instance;
+      yield `:${p.target?.name ?? p.name}`;
+    }
+    for (const row of layout.rows) {
+      if (row.kind === 'note') yield row.number;
+      yield* row.lines;
+    }
+    return;
+  }
+  if (uml?.kind === 'class') {
+    const fields = new Map(symbols.map(s=>[s.id,s.fields]));
+    for (const c of uml.classes) {
+      yield c.name;
+      const f = fields.get(c.id) ?? {};
+      if (f.ViewShowStereotype !== 'false' && c.stereotype) yield `«${c.stereotype}»`;
+      if (f.ViewShowCustomStereotype === 'true') for (const s of c.custom ?? []) yield `«${s}»`;
+      for (const a of c.attributes) if (visibleClassAttribute(a,f,showAttributes)) yield memberLabel(a,false);
+      if (showOperations) for (const o of c.operations) yield memberLabel(o,true,c.signature);
+    }
+    for (const edge of uml.edges) {
+      yield edge.label === 'Aggregates' ? 'Aggregation' : edge.label;
+      for (const end of displayedAssociationEnds(edge) ?? []) yield [end.name,end.multiplicity].filter(Boolean).join(' ');
+    }
+    for (const note of uml.notes) yield note.text;
+    return;
+  }
+  const tables = new Map(tableData?.tables.map(t=>[t.id,t]));
+  for (const {id,fields:f,nativeClass:cls = '',eventActionText,target,relations} of symbols) {
+    if (!f || cls === '_Ent2_FrameBox' || cls === '_Ent2_SDSynchronizationBar' || cls === '_Ent2_NoteLink') continue;
+    const table = tables.get(id);
+    if (table) {
+      if (f.ViewShowName !== 'false') yield table.name;
+      if (f.ViewShowColumns !== 'false') for (const column of table.columns) yield tableColumnLabel(column,f);
+    } else if (cls.startsWith('_Ent2_BPMN') || cls === '_Ent2_SDTransition' || cls === '_Ent2_TRDRelationship') {
+      yield diagramLabel(f);
+      if (cls === '_Ent2_SDTransition' && f.ViewShowEAB !== 'false') yield eventActionText;
+    } else if (f.ViewShowName !== 'false' || cls === '_Ent2_Note') {
+      const stateName = cls.startsWith('_Ent2_SD') && (target?.name || relations?.find(r=>r.role === '_Ent2_SDBasicState_To_State')?.item.name);
+      yield stateName || f['Dictionary Item Name'] || f.Text || f.Description?.replace(/<[^>]+>/g,' ').replace(/&nbsp;/gi,' ') ||
+        (!f.Name?.includes('::') && f.Name);
+    }
+  }
+}
+
+function contentMatch(diagram, needle, query, showAttributes, showOperations) {
+  if (!diagram) return null;
+  const key = diagram.uml?.kind === 'class' ? `${showAttributes}:${showOperations}` : '';
+  let index = diagramIndex.get(diagram);
+  if (index?.key !== key) {
+    const labels = Array.from(diagramLabels(diagram,showAttributes,showOperations)).filter(Boolean).map(label=>[String(label),compact(label)]);
+    diagramIndex.set(diagram,index = {key,labels});
+  }
+  let count = 0, snippet;
+  for (const [label,text] of index.labels) {
+    for (let i=text.indexOf(needle); i!==-1; i=text.indexOf(needle,i+needle.length)) {
+      count++;
+      if (snippet === undefined) {
+        const [start,end] = textMatches(label,query)[0];
+        snippet = (start > 32 ? '…' : '') + label.slice(Math.max(0,start-32),end+49) + (end+49 < label.length ? '…' : '');
+      }
+    }
+  }
+  return count ? {count,snippet} : null;
+}
 
 function searchableName(entry) {
   return normalize(entry.name).replace(/\s+/g, '');
@@ -40,21 +114,29 @@ export function searchable(entry, detail) {
   return text;
 }
 
-export function search(entries, details, { query = '', kind = '', type = '', offset = 0, limit = 80 } = {}) {
+export function search(entries, details, { query = '', kind = '', type = '', offset = 0, limit = 80, showAttributes = true, showOperations = true } = {}) {
   const words = normalize(query).trim().split(/\s+/).filter(Boolean);
   const matches = [];
+  const grouped = kind === 'diagrams' && words.length > 0;
+  const content = new Map(), needle = words.join('');
   for (const entry of entries.values()) {
     if (kind === 'diagrams' && !isDiagram(entry.type)) continue;
     if (kind === 'dictionary' && isDiagram(entry.type)) continue;
     if (type && entry.type !== type) continue;
     if (words.length) {
       const text = kind === 'diagrams' ? searchableName(entry) : searchable(entry, details.get(entry.id));
-      if (!words.every(word => text.includes(word))) continue;
+      const byName = words.every(word => text.includes(word));
+      if (grouped) {
+        const hit = contentMatch(details.get(entry.id)?.diagram,needle,query,showAttributes,showOperations);
+        if (hit) content.set(entry.id,{...hit,byName});
+        if (!hit && !byName) continue;
+      } else if (!byName) continue;
     }
     matches.push(entry);
   }
   matches.sort((a, b) => a.name.localeCompare(b.name, 'sk') || a.id.localeCompare(b.id));
-  return { total: matches.length, items: matches.slice(offset, offset + limit) };
+  const items = matches.slice(offset, offset + limit);
+  return { total: matches.length, items, ...(grouped ? {content:Object.fromEntries(items.filter(e=>content.has(e.id)).map(e=>[e.id,content.get(e.id)]))} : {}) };
 }
 
 export class Cache {
