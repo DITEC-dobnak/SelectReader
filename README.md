@@ -8,3 +8,21 @@ Z [najnovšieho vydania](https://github.com/DITEC-dobnak/SelectReader/releases/l
 
 - **Inštalátor:** spusti `SelectReader-Setup-…-win-x64.exe` a postupuj podľa pokynov. Po inštalácii otvor **Select Reader** z ponuky Štart.
 - **Prenosná verzia:** rozbaľ celý ZIP do priečinka, do ktorého máš právo zapisovať, a spusti `SelectReader.exe`.
+
+## Porovnanie zmien toho istého modelu
+
+Každé nové stiahnutie vytvorí samostatnú lokálnu kópiu s názvom `repozitár / model _YYMMDD` podľa miestneho dátumu, napríklad `Analýzy / Platby _261203`. V **Open model → Local copies** klikni na pero vedľa **×**, ak chceš názov zmeniť. Názov na serveri sa nezmení. Pred porovnaním počkaj, kým sa stiahnu všetky diagramy oboch kópií.
+
+Keď v ten istý deň otvoríš model znova zo servera, druhá kópia dostane príponu `_v2`, tretia `_v3` atď. Prvá kópia v ďalší deň má opäť iba dátum. Otvorenie už uloženej lokálnej kópie novú verziu nevytvorí. V **Compare** môžeš vybrať ktorékoľvek dve úplne stiahnuté kópie.
+
+Po kliknutí na **Open model** sa počas načítavania lokálnych kópií zobrazí koliesko. Okno výberu sa otvorí až s pripraveným zoznamom. Koliesko sa zobrazí aj pri otváraní modelu alebo ukladaní nového názvu.
+
+Rozbaľovacie zoznamy repozitárov a modelov sa prispôsobia voľnému miestu v okne; ak sa zoznam nezmestí pod pole, môže sa otvoriť nad ním.
+
+Červené **×** v zozname nedávno otvorených modelov odstráni iba položku zo zoznamu. V **Local copies** slúži na odstránenie lokálnej kópie.
+
+V zozname **Local copies** spoznáš neúplnú kópiu podľa poznámky na samostatnom riadku pod dátumom a časom. Otvorením kópie spustíš sťahovanie chýbajúcich diagramov.
+
+V oboch výberoch **Compare** aj v ich rozbalených zoznamoch je na prvom riadku tučný názov kópie a na druhom server, dátum a čas uloženia. Dialógové okná môžeš zavrieť kliknutím mimo nich. Zatvorenie indikátora priebehu nezruší už spustenú operáciu.
+
+Počas načítavania katalógu ešte údaje nie sú úplné. Po načítaní katalógu môžeš pracovať; s porovnaním počkaj, kým sa uložia všetky diagramy. Keď otvoríš neúplnú lokálnu kópiu, Reader automaticky pokračuje v sťahovaní chýbajúcich diagramov zo servera do tej istej kópie. Už uložené diagramy neprepisuje.

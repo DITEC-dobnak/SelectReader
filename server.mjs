@@ -110,7 +110,7 @@ export class Reader {
     this.controller = new AbortController();
     this.diagramDownloads = null;
     this.generation++;
-    this.selection = selection;
+    this.selection = cached.selection;
     this.entries = entries;
     this.details = details;
     this.updatedAt = cached.updatedAt;
@@ -124,7 +124,13 @@ export class Reader {
     this.retryCatalog = null;
     this.diagramJob = this.downloadDiagrams(this.controller.signal, logger);
   }
-  async openNative(selection, catalogLoader, detailLoader, logger, missingOnly = false) {
+  async openNative(selection, catalogLoader, detailLoader, logger, missingOnly = false, newCopy = false) {
+    if (newCopy) selection = { ...selection, copyId: randomUUID() };
+    if (!newCopy && selection.copyId && !selection.localName) {
+      if (this.offline || !this.selection || identity(selection) !== identity(this.selection))
+        throw Object.assign(new Error('Saved copies are read-only. Open the source model online instead.'), { status: 409 });
+      selection = this.selection;
+    }
     const retry = missingOnly ? this.retryCatalog : null;
     if (missingOnly && (!retry || this.offline || this.status.phase !== 'partial' ||
         ['server','repository','model','modelId'].some(key => selection[key] !== this.selection?.[key])))
@@ -136,8 +142,11 @@ export class Reader {
     this.controller = controller;
     this.diagramDownloads = null;
     this.status = { phase: 'connecting', current: 'Windows connection and model context…', error: null };
-    let cached;
-    try { cached = !retry && selection.modelId ? await this.cache.load(selection) : null; }
+    let cached, copyVersions;
+    try {
+      if (newCopy) copyVersions = await this.cache.loadCopyVersions();
+      else if (!retry && selection.modelId) cached = await this.cache.load(selection);
+    }
     catch {
       const error = new ModelReadError('MODEL_CACHE', 'The saved index cannot be loaded. No data was overwritten.', 500);
       if (generation === this.generation) this.status = { phase: 'error', current: '', error: error.message };
@@ -159,6 +168,15 @@ export class Reader {
         if (retry && (metadata.modelId !== selection.modelId || metadata.contextId !== this.nativeContext))
           throw new ModelReadError('MODEL_CHANGED', 'The model context has changed. Reload the entire catalog.');
         this.selection = { ...selection, modelId: metadata.modelId };
+        if (newCopy) {
+          const now = new Date();
+          const date = [now.getFullYear() % 100, now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('');
+          const key = `${identity({ ...this.selection, copyId: undefined })}:${date}`;
+          const version = (copyVersions.get(key) ?? 0) + 1;
+          copyVersions.set(key, version);
+          this.selection.downloadName = this.selection.localName =
+            `${selection.repository} / ${selection.model} _${date}${version > 1 ? `_v${version}` : ''}`;
+        }
         this.nativeContext = metadata.contextId;
         this.detailLoader = detailLoader;
         const previous = cached?.selection.modelId === metadata.modelId ? cached : null;
@@ -315,6 +333,8 @@ export class Reader {
     if (this.pendingDetails.has(id)) return this.pendingDetails.get(id);
     if (!refresh && this.hasUsableDetail(id)) return { ...cachedDetailForDisplay(this.details.get(id)), cached: true };
     const entry = this.entries.get(id);
+    if (this.offline && this.selection?.copyId && (refresh || !isDiagram(entry?.type)))
+      throw Object.assign(new Error('Only details saved in this local copy are available.'), { status: refresh ? 409 : 404 });
     if (this.offline && (!this.selection?.modelId || !entry?.nativeClass || !entry.nativeId))
       throw Object.assign(new Error('This older copy lacks the identifiers needed to load the remaining details. Open the model online.'), { status: refresh ? 409 : 404 });
     const generation = this.generation, selection = this.selection, signal = this.controller?.signal;
@@ -615,20 +635,33 @@ export function createServer(defaultReader, cache, {
         if(!copies.every(readyToCompare)) return json(response,409,{error:'Both copies must have a complete catalog and all diagrams saved.'});
         return json(response,200,compareCopies(...copies));
       }
-      if (url.pathname === '/api/cache/remove') {
-        if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Delete the copy from the local interface.' });
+      if (url.pathname === '/api/cache/remove' || url.pathname === '/api/cache/rename') {
+        const renaming = url.pathname.endsWith('/rename');
+        if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Manage copies only from the local interface.' });
         const selection = validateSelection(input);
-        if ([defaultWindow,...windows.values()].some(other => other!==context && other.reader.selection &&
+        if (renaming && (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 500 || /[\u0000-\u001f]/.test(input.name)))
+          return json(response, 400, { error: 'Enter a local copy name (1–500 characters).' });
+        const labelOnly = renaming && !!selection.copyId;
+        if (!labelOnly && [defaultWindow,...windows.values()].some(other => other!==context && other.reader.selection &&
             identity(other.reader.selection)===identity(selection)))
-          return json(response,409,{error:'This model is open in another window. Close it there before deleting the local copy.'});
-        if (reader.selection && identity(reader.selection) === identity(selection)) {
+          return json(response,409,{error:'This model is open in another window. Close it there first.'});
+        if (!labelOnly && reader.selection && identity(reader.selection) === identity(selection)) {
           if (!input.closeActive) return json(response, 409, { error: 'The copy belongs to an open model. Confirm closing it first.' });
           reader.cancelRetry();
           reader.controller?.abort();
           const generation = reader.generation + 1;
           Object.assign(reader, new Reader(cache), { generation });
         }
-        try { await cache.remove(selection); }
+        try {
+          if (renaming) {
+            const renamed = await cache.renameCopy(selection, input.name.trim());
+            if (labelOnly) for (const {reader: open} of [defaultWindow,...windows.values()]) {
+              if (open.selection?.copyId === renamed.copyId) open.selection.localName = renamed.localName;
+            }
+            return json(response, 200, { selection: renamed });
+          }
+          await cache.remove(selection);
+        }
         catch (error) {
           if (error.code === 'ENOENT') return json(response, 404, { error: 'The local copy no longer exists.' });
           throw error;
@@ -751,7 +784,7 @@ export function createServer(defaultReader, cache, {
         }
         else {
           if (!origins.includes(request.headers.origin)) return json(response, 403, { error: 'Open models only from the local interface.' });
-          await reader.openNative(selection, nativeCatalog, nativeDetail, logger, missingOnly);
+          await reader.openNative(selection, nativeCatalog, nativeDetail, logger, missingOnly, !missingOnly && input.newCopy === true);
           logger.info?.({event:missingOnly ? 'catalog-retry' : 'model-open-online'});
         }
         return json(response, 200, reader.state());

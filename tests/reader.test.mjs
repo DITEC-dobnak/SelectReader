@@ -10,7 +10,8 @@ import { runInNewContext } from 'node:vm';
 test('window title follows model changes after the native window is registered', async () => {
   const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
   const doc = {title:'Select Reader [registration]'}, state = {};
-  const render = runInNewContext(source.slice(source.indexOf('function renderState()'),
+  const render = runInNewContext(source.slice(source.indexOf('function localCopyName('),source.indexOf('function recentModels(')) +
+    source.slice(source.indexOf('function renderState()'),
     source.indexOf('  const indexing =',source.indexOf('function renderState()'))) + '}\nrenderState;',
     {state,document:doc,desktopPage:true});
   state.selection = {repository:'First',model:'One'};
@@ -22,6 +23,9 @@ test('window title follows model changes after the native window is registered',
   state.selection = {repository:'Second',model:'Two'};
   render();
   assert.equal(doc.title,'Second / Two');
+  state.selection.localName = 'Before review';
+  render();
+  assert.equal(doc.title,'Before review');
   state.selection = null;
   render();
   assert.equal(doc.title,'Select Reader');
@@ -31,9 +35,15 @@ test('model history shows repository/model and only dates the local copy, to the
   const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
   const button = runInNewContext(
     source.slice(source.indexOf('function formatTime('),source.indexOf('function favoriteKey(')) +
+    source.slice(source.indexOf('function localCopyName('),source.indexOf('function recentModels(')) +
     source.slice(source.indexOf('function modelHistoryButton('),source.indexOf('async function refreshHistory(')) +
     '\nmodelHistoryButton;', {document:{createElement:tag=>({tag,append(...children){this.children=children;}})}});
   const selection = {repository:'Repo',model:'Model',server:'host'};
+  assert.equal(button({...selection,localName:'Before review'}).children[0].textContent,'Before review');
+  const [,metadata,notice] = button(selection,'2026-12-02T18:42:59',true).children;
+  assert.equal(metadata.textContent,'host · 2.12.2026, 18:42');
+  assert.equal(notice.tag,'small');
+  assert.equal(notice.textContent,'Incomplete copy. Missing diagrams will be downloaded after opening.');
   for (const [timestamp,description] of [[undefined,'host'],['2026-12-02T18:42:59','host · 2.12.2026, 18:42']]) {
     const [title,subtitle] = button(selection,timestamp).children;
     assert.equal(title.tag,'strong');
@@ -41,6 +51,88 @@ test('model history shows repository/model and only dates the local copy, to the
     assert.equal(subtitle.tag,'small');
     assert.equal(subtitle.textContent,description);
   }
+});
+
+test('download guidance remains visible after indexing until all diagrams are saved', async () => {
+  const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
+  const render = source.slice(source.indexOf('  const indexing =', source.indexOf('function renderState()')), source.indexOf("  $('diagram-downloads').hidden"));
+  const elements = {}, $ = id => elements[id] ??= {};
+  const state = { offline: false, catalogComplete: false };
+  const context = { $, setText: (id,text) => $(id).textContent = text, state, selection: {copyId:'copy'}, status:{phase:'loading'} };
+  const update = () => runInNewContext(`{${render}}`,context);
+  update();
+  assert.equal($('download-guidance').hidden,false);
+  assert.equal($('download-guidance').textContent,'Please wait for the catalog to load. The data is not yet complete.');
+  context.status.phase = 'ready';
+  Object.assign(state,{catalogComplete:true,diagramDownloads:{saved:97,total:1145,failed:[]}});
+  for (const offline of [false,true]) {
+    state.offline = offline;
+    update();
+    assert.equal($('download-guidance').hidden,false);
+    assert.equal($('download-guidance').textContent,'You can keep working. For comparison, wait until the catalog and all diagrams are saved.');
+  }
+  state.diagramDownloads.saved = 1145;
+  update();
+  assert.equal($('download-guidance').hidden,true);
+});
+
+test('model bar puts the completed catalog between the timestamp and diagram progress, without an object count', async () => {
+  const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
+  const snapshot = source.slice(source.indexOf("  setText('snapshot', selection"),source.indexOf('  if (status.error &&'));
+  const progress = source.slice(source.indexOf("  $('diagram-downloads').hidden"),source.indexOf("  $('retry-index').hidden"));
+  const elements = {}, $ = id => elements[id] ??= {};
+  runInNewContext(snapshot + progress, {
+    $, setText:(id,text) => $(id).textContent=text, selection:{}, complete:false, formatTime:()=>'3.12.2026, 11:20',
+    state:{offline:true,catalogComplete:true,updatedAt:'2026-12-03T11:20:00',count:151508}, downloads:{saved:320,total:1145,failed:[]},
+  });
+  assert.equal($('snapshot').textContent,'Local copy · saved 3.12.2026, 11:20 · Complete catalog');
+  assert.equal($('diagram-downloads').textContent,'Diagrams saved: 320 / 1145');
+});
+
+test('opening the model picker shows only the spinner until local history is ready', async () => {
+  const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
+  const dialog = () => ({ open: false, showModal() { this.open = true; }, close() { this.open = false; } });
+  const picker = dialog(), overlay = dialog();
+  const elements = { picker, 'picker-busy':overlay, 'picker-error':{}, history:{replaceChildren(){}}, 'history-section':{} };
+  let finish, requests = 0;
+  const open = runInNewContext(source.slice(source.indexOf('async function showPicker('),source.indexOf('function openPickerModel(')) + '\nshowPicker;',
+    { $: id => elements[id], setText(){}, discoverRepositories(){}, refreshHistory() {
+      requests++;
+      return new Promise(resolve => { finish = resolve; });
+    } });
+  const pending = open();
+  await open();
+  assert.equal(requests,1);
+  assert.equal(overlay.open,true);
+  assert.equal(picker.open,false);
+  finish();
+  await pending;
+  assert.equal(overlay.open,false);
+  assert.equal(picker.open,true);
+  picker.close();
+  const dismissed = open();
+  overlay.close();
+  await open();
+  assert.equal(requests,2);
+  finish();
+  await dismissed;
+  assert.equal(picker.open,false);
+});
+
+test('model picker blocks repeat actions while busy and releases the overlay after success or failure', async () => {
+  const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
+  const overlay = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+  const busy = runInNewContext(source.slice(source.indexOf('async function withPickerBusy('), source.indexOf('function openPickerModel(')) + '\nwithPickerBusy;',
+    { $: () => overlay, setText() {} });
+  let finish;
+  const pending = busy('Opening', () => new Promise(resolve => { finish = resolve; }));
+  assert.equal(overlay.open, true);
+  await busy('Opening again', () => assert.fail('Duplicate action'));
+  finish();
+  await pending;
+  assert.equal(overlay.open, false);
+  await assert.rejects(busy('Renaming', async () => { throw new Error('Rename failed'); }), /Rename failed/);
+  assert.equal(overlay.open, false);
 });
 
 test('Print opens a light copy at full diagram bounds without changing the zoomed dark view', async () => {

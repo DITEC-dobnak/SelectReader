@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.6.1 - 3.12.2026
+
+- Opening a model online now saves a separate local copy, so you can compare changes even when the version on the server stays the same. Copies are named `Repository / Model _YYMMDD`; additional downloads on the same day get `_v2`, `_v3`, and so on.
+- Local copies can be renamed in **Open model** without changing the model on the server.
+- Various minor UI and UX improvements.
+
 ## v1.6.0 - 2.12.2026
 
 - Added side-by-side comparison of local models.

@@ -84,7 +84,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .modelbar .eyebrow { display: none; }
 .model-identity { color: var(--ink, #233047); font-size: 12px; overflow-wrap: anywhere; }
 .modelbar strong { font-size: 13px; color: var(--ink, #233047); }
-.model-meta { flex: 1; display: flex; flex-wrap: wrap; gap: 3px 14px; color: #75839a; font-size: 12px; overflow-wrap: anywhere; }
+.model-meta { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 14px; color: #75839a; font-size: 12px; overflow-wrap: anywhere; }
 .catalog-summary { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .catalog-summary button { padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .catalog-summary button:hover { text-decoration-thickness: 2px; }
@@ -249,7 +249,16 @@ select { border: 1px solid var(--border); border-radius: 6px; padding: 8px; back
 .diagram-stage > .pane-loading { position: absolute; inset: 0 auto auto 0; pointer-events: none; }
 dialog { padding: 12px 30px 30px; border: 1px solid #dbe3f0; border-radius: 16px; width: min(560px, 94vw); max-height: 90vh; box-shadow: 0 20px 90px #182f5729; color: #2f3e57; }
 dialog::backdrop { background: #15284065; backdrop-filter: blur(3px); }
+#picker-busy[open] { display: flex; align-items: center; gap: 12px; width: fit-content; padding: 18px 24px; cursor: wait; }
+#picker-busy .spinner { width: 22px; height: 22px; }
 #compare-result { width: min(98vw, 2000px); height: 94vh; max-height: 94vh; box-sizing: border-box; }
+#compare-picker select, #compare-picker select::picker(select) { appearance: base-select; }
+#compare-picker select::picker(select) { background: var(--surface, white); color: var(--ink, #34445f); border: 1px solid var(--border); }
+#compare-picker select > button { display: contents; }
+#compare-picker option { padding: 5px 10px; }
+#compare-picker .compare-copy-label { display: grid; gap: 3px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+#compare-picker .compare-copy-label small { font-size: 12px; font-weight: normal; color: var(--muted, #5e6c80); }
+:root[data-theme=dark] #compare-picker .compare-copy-label small { color: #b6c5d9; }
 #compare-result[open] { display: flex; flex-direction: column; }
 .compare-layout { display: grid; grid-template-columns: minmax(140px,22%) 1fr; min-height: 0; gap: 16px; }
 .compare-layout > * { overflow: auto; min-width: 0; }
@@ -288,7 +297,7 @@ dialog::backdrop { background: #15284065; backdrop-filter: blur(3px); }
 #changelog-content section + section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
 #changelog-content h3 { margin: 8px 0; font-size: 16px; }
 #changelog-content ul { margin: 8px 0; padding-left: 22px; line-height: 1.65; }
-#picker { padding: 0; }
+#picker { padding: 0; width: min(680px, 94vw); }
 #picker-form { padding: 0 30px 30px; }
 #picker-form > .dialog-heading { position: sticky; top: 0; z-index: 3; margin: 0 -30px; padding: 12px 30px; background: var(--surface, white); border-bottom: 1px solid var(--border); }
 .field { display: grid; gap: 7px; margin-top: 18px; font-size: 12px; color: #6a7c97; }
@@ -297,7 +306,7 @@ dialog::backdrop { background: #15284065; backdrop-filter: blur(3px); }
 .searchable-select::after { content: ''; position: absolute; right: 14px; top: 16px; width: 7px; height: 7px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(45deg); pointer-events: none; }
 .searchable-select input { padding-right: 32px; }
 .searchable-select input:disabled { opacity: .5; }
-.select-options { position: fixed; inset: auto; margin: 0; padding: 0; box-sizing: border-box; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 7px; background: var(--surface, white); color: var(--ink, #34445f); box-shadow: 0 6px 18px #182f5729; }
+.select-options { position: fixed; inset: auto; margin: 0; padding: 0; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 7px; background: var(--surface, white); color: var(--ink, #34445f); box-shadow: 0 6px 18px #182f5729; }
 .select-options > span { display: block; padding: 9px 11px; overflow-wrap: anywhere; }
 .select-options [role=option] { cursor: pointer; }
 .select-options [role=option]:hover, .select-options [aria-selected=true] { background: var(--accent); color: white; }
@@ -332,8 +341,13 @@ dialog::backdrop { background: #15284065; backdrop-filter: blur(3px); }
 :root[data-theme=dark] .history-row small { color: #b6c5d9; }
 .history-row { position: relative; }
 .history-row > button:first-child { display: block; text-align: left; width: 100%; padding-right: 44px; }
-:root[data-theme] #picker .history-row > .model-remove { position: absolute; top: 1px; right: 1px; bottom: 1px; width: 36px; padding: 0; border: 0; border-radius: 0 6px 6px 0; background: transparent; color: inherit; font-size: 18px; }
-:root[data-theme] #picker .history-row > .model-remove:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--accent) 18%, transparent); outline-offset: -2px; }
+#history .history-row > button:first-child { padding-right: 80px; }
+:root[data-theme] #picker .history-row > :is(.model-edit, .model-remove) { display: grid; place-items: center; position: absolute; top: 1px; right: 1px; bottom: 1px; width: 36px; padding: 0; border: 0; border-radius: 0 6px 6px 0; background: transparent; color: inherit; }
+#picker :is(.model-edit, .model-remove) svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+:root[data-theme] #picker .history-row > .model-remove { color: #b82835; }
+:root[data-theme=dark] #picker .history-row > .model-remove { color: #ff858e; }
+:root[data-theme] #picker .history-row > .model-edit { right: 37px; border-radius: 0; }
+:root[data-theme] #picker .history-row > :is(.model-edit, .model-remove):is(:hover, :focus-visible) { background: color-mix(in srgb, var(--accent) 18%, transparent); outline-offset: -2px; }
 #history, #recent-models { display: grid; gap: 7px; }
 .diagram-toolbar { display: flex; align-items: center; gap: 7px; padding: 15px 20px; background: #fff; flex-wrap: wrap; }
 .diagram-search-close { margin-left: auto; }

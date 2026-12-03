@@ -935,6 +935,29 @@ test('opening a native local copy reads only missing details online and persists
   assert.equal(calls, 3);
 });
 
+test('opening a named local copy resumes missing diagrams in place without replacing saved diagrams', async t => {
+  const target = { ...selection, modelId: '00010002000000ff', copyId: crypto.randomUUID(), localName: 'Yesterday' };
+  const missing = { ...diagram, id: 'cccccccc-cccc-cccc-cccc-cccccccccccc', nativeClass: '_Ent2_UseCaseDiagram', nativeId: '0001000200000002' };
+  const calls = [];
+  const { base, post, reader, cache } = await setup(t, {
+    nativeCatalog: () => assert.fail('Unexpected catalog load'),
+    nativeDetail: async (source, entry) => {
+      calls.push([source.copyId,entry.id]);
+      return { diagram: { symbols: [] } };
+    },
+  });
+  await cache.save({ ...snapshot, selection: target, entries: [diagram, missing] });
+  for (let i=0;i<2;i++) {
+    assert.equal((await post('/api/open', { ...target, offline: true }, { Origin: base })).status,200);
+    await reader.diagramJob;
+    assert.deepEqual(reader.state().diagramDownloads,{saved:2,total:2,failed:[]});
+  }
+  assert.deepEqual(calls,[[target.copyId,missing.id]]);
+  const details = new Map((await cache.load(target)).details);
+  assert.deepEqual(details.get(diagram.id),snapshot.details[0][1]);
+  assert.deepEqual(details.get(missing.id),{diagram:{symbols:[]}});
+});
+
 test('failed offline selection preserves the previously opened copy', async t => {
   const { reader, cache } = await setup(t);
   await cache.save(snapshot);
@@ -996,6 +1019,63 @@ test('copied SQD with regenerated IDs pairs repeated steps in context rather tha
   const [change]=compareCopies(copy('a',['First','End','Second','End']),copy('b',['First','End','Inserted','Second','End']));
   assert.deepEqual(change.sequenceAliases,[['a0','b0'],['a1','b1'],['a2','b3'],['a3','b4']]);
   assert.deepEqual(change.marks.map(side=>side.filter(m=>m.whole).map(m=>m.id)),[[],['b2']]);
+});
+
+test('renaming a local copy preserves its diagrams across fresh downloads of the same model', async t => {
+  const source = { ...selection, modelId: '0123456789abcdef' };
+  const { base, post, reader, cache } = await setup(t, {
+    nativeCatalog: async (_, { onReady, onBatch }) => {
+      onReady({ modelId: source.modelId, contextId: 'context' });
+      onBatch(snapshot.entries);
+      return { complete: true };
+    },
+    nativeDetail: async () => ({ attributes: {}, relations: [], diagram: { symbols: [] } }),
+  });
+  const origin = { Origin: base };
+  await cache.save({ ...snapshot, selection: source });
+  const rename = (s, name) => post('/api/cache/rename', { ...s, name }, origin);
+  assert.equal((await rename(source, '  ')).status, 400);
+  const { selection: saved } = await (await rename(source, 'Yesterday')).json();
+  const { selection: renamed } = await (await rename(saved, 'Before review')).json();
+  assert.equal(saved.copyId, renamed.copyId);
+  const openedOnline = await post('/api/open', { ...source, newCopy: true }, origin);
+  assert.equal(openedOnline.status, 200);
+  const fresh = (await openedOnline.json()).selection;
+  const today = new Date();
+  const date = `${String(today.getFullYear()).slice(-2)}${String(today.getMonth()+1).padStart(2,'0')}${String(today.getDate()).padStart(2,'0')}`;
+  assert.equal(fresh.localName, `${source.repository} / ${source.model} _${date}`);
+  assert.notEqual(fresh.copyId, saved.copyId);
+  await reader.job;
+  await reader.diagramJob;
+  assert.equal((await rename(fresh, 'Today')).status, 200);
+  assert.equal(reader.selection.localName, 'Today');
+  const history = await cache.history();
+  assert.equal(history.length, 2);
+  assert.ok(history.every(copy => copy.comparable));
+  assert.equal(history.find(copy => copy.selection.copyId === saved.copyId).selection.localName, 'Before review');
+  const comparison = await post('/api/compare', { left: saved, right: fresh }, origin);
+  const changes = await comparison.json();
+  assert.equal(comparison.status, 200, JSON.stringify(changes));
+  assert.equal(changes[0].status, 'Changed');
+  assert.equal((await post('/api/open', saved, origin)).status, 409);
+  const opened = await (await post('/api/open', { ...saved, offline: true }, origin)).json();
+  assert.equal(opened.selection.localName, 'Before review');
+  assert.equal((await reader.detail(diagram.id)).diagram.symbols.length, 1);
+  await assert.rejects(reader.detail(diagram.id, true), /Only details saved/);
+  const second = await (await post('/api/open', { ...source, newCopy: true }, origin)).json();
+  assert.equal(second.selection.localName, `${fresh.localName}_v2`);
+  assert.notEqual(second.selection.copyId, fresh.copyId);
+  await reader.job;
+  await reader.diagramJob;
+  await rename(second.selection, 'After review');
+  // A new server session must recover the numbering even after both copies were renamed.
+  const restarted = new Reader(new Cache(cache.directory));
+  await restarted.openNative(source, async (_, { onReady }) => {
+    onReady({ modelId: source.modelId, contextId: 'context' });
+    return { complete: true };
+  }, async () => {}, {}, false, true);
+  await restarted.job;
+  assert.equal(restarted.selection.localName, `${fresh.localName}_v3`);
 });
 
 test('comparison only reads complete local copies; ignores layout but reports rewiring and changed attributes',async t=>{

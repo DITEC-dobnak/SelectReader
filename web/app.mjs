@@ -251,7 +251,7 @@ function createPane(number) {
     heading.hidden = !active;
     if (!active) setDiagramSearchVisible(search,false);
     if (!active) notice.textContent = '';
-    refresh.hidden = !!state?.offline && !state.selection?.modelId;
+    refresh.hidden = !!state?.offline && (!state.selection?.modelId || !!state.selection.copyId);
     showFavorite();
   }
   function clearView() {
@@ -524,6 +524,8 @@ function bindDiagramMenu(node, entry, source=null) {
 
 function menuActionIcon(name) {
   const paths = {
+    edit:'M3 17l1-5L14 2l4 4L8 16Z M12 4l4 4',
+    remove:'M3 2l15 15M18 2L3 17',
     copy:'M6 6h11v12H6ZM3 14H2V2h11v1',
     print:'M5 7V2h10v5M5 14H2V7h16v7h-3M5 11h10v7H5Z',
     pin:'M7 2h6l-1 5 4 4v2h-5v5l-1 1-1-6H4v-2l4-4Z',
@@ -938,26 +940,33 @@ function renderState() {
   const selection = state.selection, status = state.status;
   // Keep the bootstrap caption until the launcher is tracking this native window.
   if (!desktopPage || state.windowRegistered)
-    document.title = selection ? `${selection.repository} / ${selection.model}` : 'Select Reader';
+    document.title = selection ? localCopyName(selection) : 'Select Reader';
   const indexing = !!selection && !state.offline && status.phase === 'loading';
   $('catalog-loading').hidden = !indexing;
   if (indexing) setText('catalog-progress', `Loading catalog${status.current ? ` · ${status.current}` : '…'}`);
   const downloads = state.diagramDownloads;
   const complete = downloads?.total && state.catalogComplete && downloads.saved === downloads.total && !downloads.failed.length;
+  const pendingDiagrams = downloads?.total > 0 && (downloads.saved < downloads.total || downloads.failed.length > 0);
+  const hint = $('download-guidance');
+  hint.hidden = !(indexing || pendingDiagrams);
+  if (!hint.hidden) setText('download-guidance', indexing || !state.catalogComplete
+    ? 'Please wait for the catalog to load. The data is not yet complete.'
+    : 'You can keep working. For comparison, wait until the catalog and all diagrams are saved.');
   $('diagram-downloads').hidden = !downloads?.total;
   if (downloads?.total) {
     setText('diagram-downloads', complete ? 'Complete catalog and diagrams' :
       `Diagrams saved: ${downloads.saved} / ${downloads.total}${downloads.failed.length ? ` · Retrying: ${downloads.failed.length}` : ''}`);
     $('diagram-downloads').title = downloads.failed.join('\n');
   }
-  $('retry-index').hidden = !selection || ['connecting','loading'].includes(status.phase);
+  $('retry-index').hidden = !selection || (state.offline && !!selection.copyId) || ['connecting','loading'].includes(status.phase);
   $('retry-missing').hidden = !(state.missingTypeCount > 0);
   if (state.missingTypeCount) setText('retry-missing', `Load missing types (${state.missingTypeCount})`);
   renderExport(state.markdownExport ?? {phase:'idle'});
-  setText('model-name', selection?.model ?? 'No model open');
-  setText('model-location', selection ? `${selection.server} / ${selection.repository} / ` : '');
-  setText('snapshot', selection ? [state.offline && 'Local copy', !complete && (state.catalogComplete ? 'Complete catalog' : 'Partial catalog'),
-    `${state.count.toLocaleString('en-US')} objects`, state.updatedAt && `saved ${formatTime(state.updatedAt)}`].filter(Boolean).join(' · ') : '');
+  setText('model-name', selection?.localName ?? selection?.model ?? 'No model open');
+  setText('model-location', selection ? `${selection.server} / ${selection.localName ? '' : `${selection.repository} / `}` : '');
+  setText('snapshot', selection ? [state.offline && 'Local copy', !state.catalogComplete && 'Partial catalog',
+    state.updatedAt && `saved ${formatTime(state.updatedAt, {seconds:false})}`,
+    state.catalogComplete && !complete && 'Complete catalog'].filter(Boolean).join(' · ') : '');
   if (status.error && status.phase !== 'partial') showError(new Error(status.error));
   $('search-scope-note').hidden = !selection || state.catalogComplete;
   $('search-scope-note').title = status.phase === 'partial' ? status.error : state.searchScope;
@@ -1194,7 +1203,7 @@ function renderResults() {
 
 function relationshipKey() {
   const selection = state?.selection;
-  return selection ? JSON.stringify([selection.server, selection.repository, selection.model, selection.modelId]) : '';
+  return selection ? JSON.stringify([selection.server, selection.repository, selection.model, selection.modelId, ...(selection.copyId ? [selection.copyId] : [])]) : '';
 }
 
 async function loadRelationshipRoot() {
@@ -1585,7 +1594,7 @@ function renderTypeLabel(label,type) {
   label.replaceChildren(icon);
 }
 function setDetailType(type) {
-  $('refresh-diagram').hidden = (state?.offline && !state.selection?.modelId) || !/\bdiagram$/i.test(type);
+  $('refresh-diagram').hidden = (state?.offline && (!state.selection?.modelId || !!state.selection.copyId)) || !/\bdiagram$/i.test(type);
   renderTypeLabel($('detail-type'),type);
   $('detail').classList.toggle('diagram-detail', /\bdiagram$/i.test(type));
   const heading=$('detail-name');
@@ -1892,40 +1901,72 @@ function updateFavorite() {
 }
 
 const recentKey = 'select-reader:recent-models';
-const selectionKey = s => JSON.stringify([s.server.toLowerCase(), s.repository, s.model, s.modelId ?? '']);
+const selectionKey = s => JSON.stringify([s.server.toLowerCase(), s.repository, s.model, s.modelId ?? '', s.copyId ?? '']);
+function localCopyName(s) { return s.localName ?? `${s.repository} / ${s.model}`; }
 function recentModels() { return JSON.parse(localStorage.getItem(recentKey) ?? '[]'); }
 function rememberModel(s) {
+  if (s?.copyId) {
+    const { copyId, localName, downloadName, ...source } = s;
+    s = source;
+  }
   if (s?.modelId) localStorage.setItem(recentKey, JSON.stringify([s, ...recentModels().filter(other => selectionKey(other) !== selectionKey(s))].slice(0, 10)));
 }
 let repositoryGeneration = 0;
 const repositorySelect = searchableSelect($('repository'));
 const modelSelect = searchableSelect($('model'));
-function showPicker() {
+async function showPicker() {
+  if ($('picker-busy').ariaBusy === 'true' || $('picker').open) return;
   $('picker-error').hidden = true;
+  $('history').replaceChildren();
+  $('history-section').hidden = true;
+  if (!await withPickerBusy('Loading local copies…', refreshHistory)) return;
   $('picker').showModal();
   discoverRepositories();
-  refreshHistory();
+}
+async function withPickerBusy(label, action) {
+  const overlay = $('picker-busy');
+  if (overlay.ariaBusy === 'true') return false;
+  setText('picker-busy-label', label);
+  overlay.showModal();
+  overlay.ariaBusy = 'true';
+  try { await action(); return overlay.open; }
+  finally { overlay.ariaBusy = null; if (overlay.open) overlay.close(); }
+}
+function openPickerModel(request, stillSelected = () => true) {
+  return withPickerBusy('Opening model…', async () => {
+    const opened = await api('/api/open', request);
+    rememberModel(opened.selection);
+    if (!stillSelected()) return;
+    await poll();
+    closePicker();
+  });
 }
 function removableModelRow(button, label, onRemove) {
   const row = document.createElement('div'), remove = document.createElement('button');
   row.className = 'history-row';
   remove.type = 'button';
   remove.className = 'model-remove';
-  remove.textContent = '×';
+  remove.append(menuActionIcon('remove'));
   remove.title = label;
   remove.setAttribute('aria-label', label);
   remove.addEventListener('click', handle(onRemove, 'picker-error'));
   row.append(button, remove);
   return row;
 }
-function modelHistoryButton(selection, updatedAt) {
+function modelHistoryButton(selection, updatedAt, incomplete = false) {
   const button = document.createElement('button');
   button.type = 'button';
   const label = document.createElement('strong');
-  label.textContent = `${selection.repository} / ${selection.model}`;
+  label.textContent = localCopyName(selection);
   const description = document.createElement('small');
   description.textContent = updatedAt ? `${selection.server} · ${formatTime(updatedAt,{seconds:false})}` : selection.server;
-  button.append(label, description);
+  const lines = [label, description];
+  if (incomplete) {
+    const notice = document.createElement('small');
+    notice.textContent = 'Incomplete copy. Missing diagrams will be downloaded after opening.';
+    lines.push(notice);
+  }
+  button.append(...lines);
   return button;
 }
 
@@ -1945,15 +1986,7 @@ async function refreshHistory() {
     $('recent-models').replaceChildren();
     for (const selection of recent) {
       const button = modelHistoryButton(selection);
-      button.addEventListener('click', handle(async () => {
-        button.disabled = true;
-        try {
-          await api('/api/open', selection);
-          rememberModel(selection);
-          closePicker();
-          await poll();
-        } finally { button.disabled = false; }
-      }, 'picker-error'));
+      button.addEventListener('click', handle(() => openPickerModel({ ...selection, newCopy: true }), 'picker-error'));
       $('recent-models').append(removableModelRow(button, `Remove from recently opened: ${selection.model}`, async () => {
         localStorage.setItem(recentKey, JSON.stringify(recentModels().filter(other => selectionKey(other) !== selectionKey(selection))));
         await refreshHistory();
@@ -1963,20 +1996,33 @@ async function refreshHistory() {
     $('history-section').hidden = history.length === 0;
     $('history').replaceChildren();
     for (const item of history) {
-      const button = modelHistoryButton(item.selection, item.updatedAt);
-      button.addEventListener('click', handle(async () => {
-        await api('/api/open', { ...item.selection, offline: true });
-        rememberModel(item.selection);
-        closePicker();
-        await poll();
-      }, 'picker-error'));
-      const row = removableModelRow(button, `Delete local copy: ${item.selection.model}`, async () => {
+      const button = modelHistoryButton(item.selection, item.updatedAt, !item.comparable);
+      button.addEventListener('click', handle(() => openPickerModel({ ...item.selection, offline: true }), 'picker-error'));
+      const name = localCopyName(item.selection);
+      const row = removableModelRow(button, `Delete local copy: ${name}`, async () => {
         const active = state?.selection && selectionKey(state.selection) === selectionKey(item.selection);
-        if (!confirm(`Delete the local copy of ${item.selection.server} / ${item.selection.repository} / ${item.selection.model}?${active ? ' The current model will be closed.' : ''} The model on the server will not be changed.`)) return;
+        if (!confirm(`Delete the local copy of ${item.selection.server} / ${name}?${active ? ' The current model will be closed.' : ''} The model on the server will not be changed.`)) return;
         await api('/api/cache/remove', { ...item.selection, closeActive: !!active });
         await poll();
         await refreshHistory();
       });
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'model-edit';
+      edit.append(menuActionIcon('edit'));
+      edit.title = `Rename local copy: ${name}`;
+      edit.setAttribute('aria-label', edit.title);
+      edit.addEventListener('click', handle(async () => {
+        const active = state?.selection && selectionKey(state.selection) === selectionKey(item.selection);
+        const updated = prompt(`Rename this local copy.${active && !item.selection.copyId ? ' The current model will be closed.' : ''}`, name);
+        if (updated === null || updated.trim() === name) return;
+        await withPickerBusy('Renaming local copy…', async () => {
+          await api('/api/cache/rename', { ...item.selection, name: updated, closeActive: !!active });
+          await refreshHistory();
+          await poll();
+        });
+      }, 'picker-error'));
+      row.insertBefore(edit, row.lastElementChild);
       $('history').append(row);
     }
   } catch (error) { showError(error, 'picker-error'); }
@@ -2070,7 +2116,20 @@ async function showComparisonDiagrams(change,selections) {
   a.sharedBounds=b.sharedBounds=[x,y,Math.max(ax+aw,bx+bw)-x,Math.max(ay+ah,by+bh)-y];
   a.linkedView=b; b.linkedView=a; a.update();
 }
-const copyLabel=c=>`${c.selection.model} · ${c.selection.server} / ${c.selection.repository} · ${formatTime(c.updatedAt)}`;
+const copyName=c=>c.selection.localName ?? c.selection.model;
+const copyMetadata=c=>` · ${c.selection.server} / ${c.selection.repository} · ${formatTime(c.updatedAt)}`;
+const copyLabel=c=>copyName(c)+copyMetadata(c);
+function compareOption(copy, index) {
+  const option = new Option('', String(index));
+  const label = document.createElement('span'), name = document.createElement('strong');
+  const metadata = document.createElement('small');
+  name.textContent = localCopyName(copy.selection);
+  metadata.textContent = `${copy.selection.server} · ${formatTime(copy.updatedAt,{seconds:false})}`;
+  label.className = 'compare-copy-label';
+  label.append(name, metadata);
+  option.append(label);
+  return option;
+}
 function updateCompareSelection() {
   $('compare-run').disabled=compareCopies.length<2 || compareLeft.value===compareRight.value;
 }
@@ -2081,14 +2140,14 @@ comparePicker.onclose=()=>{compareToken++;};
 $('compare-models').onclick=async()=>{
   const token=++compareToken;
   comparePicker.showModal();
-  compareCopies=[]; compareLeft.replaceChildren(); compareRight.replaceChildren(); updateCompareSelection();
+  compareCopies=[]; compareLeft.length=compareRight.length=0; updateCompareSelection();
   setText('compare-status','Checking local copies…');
   try {
     const history=await api('/api/history');
     if(token!==compareToken)return;
     compareCopies=history.filter(c=>c.comparable);
     for(const select of [compareLeft,compareRight])
-      select.replaceChildren(...compareCopies.map((c,i)=>new Option(copyLabel(c),String(i))));
+      select.append(...compareCopies.map(compareOption));
     if(compareCopies.length>=2)compareRight.selectedIndex=1;
     setText('compare-status',compareCopies.length<2?'Two fully downloaded local copies are required.':'');
     updateCompareSelection();
@@ -2415,11 +2474,8 @@ $('picker-form').addEventListener('submit', handle(async event => {
   $('open-model').disabled = true;
   $('picker-status').textContent = 'Opening the model through the Windows connection…';
   try {
-    const opened = await api('/api/open', { server: $('server').value.trim(), repository: $('repository').value, model: model.name, modelId: model.id });
-    rememberModel(opened.selection);
-    if (generation !== modelListGeneration) return;
-    closePicker();
-    await poll();
+    await openPickerModel({ server: $('server').value.trim(), repository: $('repository').value, model: model.name, modelId: model.id, newCopy: true },
+      () => generation === modelListGeneration);
   } finally {
     if (generation === modelListGeneration) $('open-model').disabled = !$('model').value;
   }

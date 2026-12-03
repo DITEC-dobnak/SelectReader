@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, readdir, unlink, writeFile, rm, stat } from 'node:fs/promises';
+import { cp, mkdir, readFile, rename, readdir, unlink, writeFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 export function normalize(value) {
@@ -10,6 +10,7 @@ export function identity(selection) {
   return createHash('sha256').update(JSON.stringify([
     selection.server.toLowerCase(), selection.repository, selection.model,
     ...(selection.modelId ? [selection.modelId] : []),
+    ...(selection.copyId ? [selection.copyId] : []),
   ])).digest('hex');
 }
 
@@ -159,6 +160,61 @@ export class Cache {
     });
   }
   history() {return this.enqueue(()=>this.readHistory());}
+  async loadCopyVersions() {
+    if (this.copyVersions) return this.copyVersions;
+    return this.enqueue(async () => {
+      if (this.copyVersions) return this.copyVersions;
+      const versions = new Map(), counts = new Map();
+      await mkdir(this.directory, { recursive: true });
+      for (const file of await readdir(this.directory)) {
+        if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
+        const { selection } = JSON.parse(await readFile(path.join(this.directory, file), 'utf8'));
+        const prefix = `${selection.repository} / ${selection.model} _`;
+        const name = selection.downloadName ?? selection.localName;
+        if (!selection.copyId || !name?.startsWith(prefix)) continue;
+        const match = /^(\d{6})(?:_v([1-9]\d*))?$/.exec(name.slice(prefix.length));
+        if (!match) continue;
+        const key = `${identity({ ...selection, copyId: undefined })}:${match[1]}`;
+        // Earlier releases gave repeated downloads the same unsuffixed name.
+        const count = (counts.get(key) ?? 0) + 1;
+        counts.set(key, count);
+        versions.set(key, Math.max(count, versions.get(key) ?? 0, Number(match[2] ?? 1)));
+      }
+      this.copyVersions = versions;
+      return versions;
+    });
+  }
+  renameCopy(selection, name) {
+    return this.enqueue(async () => {
+      const source = this.filename(selection);
+      const data = JSON.parse(await readFile(source, 'utf8'));
+      const renamed = { ...data.selection, copyId: selection.copyId ?? randomUUID(), localName: name };
+      const target = this.filename(renamed);
+      const generation = data.version === 1 ? 'legacy' : data.generation;
+      try {
+        if (source !== target) {
+          const parts = this.parts(source, generation);
+          const files = await this.listParts(parts);
+          if (files.length || generation !== 'legacy') {
+            await cp(parts, this.parts(target, generation), { recursive: true });
+            if (files.length) data.updatedAt = (await stat(parts)).mtime.toISOString();
+          }
+        }
+        await writeFile(target + '.tmp', JSON.stringify({ ...data, selection: renamed }), { mode: 0o600 });
+        await rename(target + '.tmp', target);
+      } catch (error) {
+        await rm(target + '.tmp', { force: true });
+        if (source !== target) await rm(target + '.parts', { recursive: true, force: true });
+        throw error;
+      }
+      if (source !== target) {
+        await unlink(source);
+        this.generations.delete(source);
+        await rm(source + '.parts', { recursive: true, force: true });
+      }
+      return renamed;
+    });
+  }
   async readHistory() {
     let files;
     try { files = await readdir(this.directory); }
@@ -171,7 +227,7 @@ export class Cache {
       const dir=this.parts(path.join(this.directory,file),data.version===1?'legacy':data.generation);
       const parts=new Set(await this.listParts(dir)),inline=new Map(data.details);
       const comparable=data.entries.every(e=>!isDiagram(e.type) || parts.has(this.partName(e.id)) || Array.isArray(inline.get(e.id)?.diagram?.symbols));
-      const updatedAt=parts.size?(await stat(dir)).mtime.toISOString():data.updatedAt;
+      const updatedAt=parts.size && !data.selection.copyId?(await stat(dir)).mtime.toISOString():data.updatedAt;
       result.push({ selection: data.selection, updatedAt, count: data.entries.length, complete: data.complete, comparable });
     }
     return result.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
@@ -191,6 +247,11 @@ export function validateSelection(input) {
       result.modelId = input.modelId.toLowerCase();
     }
     result[field] = value.trim();
+  }
+  if (input.copyId !== undefined) {
+    if (typeof input.copyId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(input.copyId))
+      throw new Error('Invalid parameter copyId.');
+    result.copyId = input.copyId;
   }
   return result;
 }

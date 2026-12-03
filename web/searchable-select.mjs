@@ -28,12 +28,13 @@ export function searchableSelect(select) {
     const rect = input.getBoundingClientRect();
     const above = Math.max(0, rect.top - 4);
     const below = Math.max(0, document.documentElement.clientHeight - rect.bottom - 4);
-    const up = below < Math.min(220, list.scrollHeight + 2) && above > below;
+    const maxHeight = 300;
+    const up = below < Math.min(maxHeight, list.scrollHeight + 2) && above > below;
     Object.assign(list.style, {
       left: `${rect.left}px`, width: `${rect.width}px`,
       top: up ? 'auto' : `${rect.bottom}px`,
       bottom: up ? `${document.documentElement.clientHeight - rect.top}px` : 'auto',
-      maxHeight: `${Math.min(220, up ? above : below)}px`,
+      maxHeight: `${Math.min(maxHeight, up ? above : below)}px`,
     });
   }
 
