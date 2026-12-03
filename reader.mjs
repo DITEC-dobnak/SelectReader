@@ -32,7 +32,7 @@ const compact = value => normalize(value).replace(/\s+/g, '');
 
 function* diagramLabels({uml, symbols = [], tableData},showAttributes,showOperations) {
   if (uml?.kind === 'sequence') {
-    const layout = sequenceLayout(uml, {detailedSteps:true});
+    const layout = sequenceLayout(uml, {detailedSteps:true,symbols});
     for (const p of layout.participants) if (!p.systemBoundary) {
       for (const s of [p.stereotype,...(p.custom ?? [])]) if (s) yield `«${s}»`;
       yield p.instance;
@@ -42,6 +42,8 @@ function* diagramLabels({uml, symbols = [], tableData},showAttributes,showOperat
       if (row.kind === 'note') yield row.number;
       yield* row.lines;
     }
+    for (const symbol of symbols) if (symbol.nativeClass === '_Ent2_Note')
+      yield symbol.fields.Text || symbol.fields.Description?.replace(/<[^>]+>/g,' ');
     return;
   }
   if (uml?.kind === 'class') {

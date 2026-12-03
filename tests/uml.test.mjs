@@ -632,6 +632,29 @@ test('CLD corners can be centered beyond native bounds, including beside docked 
   }
 });
 
+test('panning to the right reaches the whole rightmost sequence probe caption', t => {
+  const svg = mockSvg(t), label = 'Pr2 Portál UI Rozhodnutie o pridelení prostriedkov';
+  const {box:initial} = renderUml(svg,{kind:'sequence', participants:[{id:'p',name:'Portál',x:0}],
+    rows:[{kind:'probe',id:'r',participant:'p',label}]},null);
+  const line = svg.children.find(node => node.attrs.class === 'symbol uml-sequence-probe').children.find(node => node.tag === 'text');
+  const right = line.attrs.x + document.createElement('canvas').getContext('2d').measureText(line.textContent).width;
+  const view = {data:{uml:{kind:'sequence'}},initial, box:[100000,0,320,240],
+    svg:{getBoundingClientRect:()=>({width:320,height:240}),setAttribute(){}}};
+  Diagram.prototype.update.call(view);
+  assert.ok(right <= view.box[0]+view.box[2], 'last character must be reachable within the canvas');
+});
+
+test('SQD display renumbers cached steps across else branches and skips block endings', () => {
+  const depths=[0,1,2,2,3,2,1,0];
+  const rows=depths.map((depth,i)=>({id:String(i),kind:'note',text:'step',stepId:String(i),depth,number:'old'}));
+  const symbols=['1','3','0','4','0','5','2','0'].map((StepType,i)=>({id:String(i),fields:{StepType}}));
+  const uml={participants:[],rows,unplaced:[{id:'unknown',kind:'note',text:'Unplaced'}]};
+  for (const layout of [sequenceLayout(uml,{symbols}),...comparisonSequenceLayouts(uml,uml,[],[symbols,symbols])]) {
+    assert.deepEqual(layout.rows.map(r=>r.number),['1','1.1','1.1.1','','1.1.2','','','2',undefined]);
+    assert.deepEqual(layout.rows.slice(0,8).map(r=>r.depth),[0,1,2,1,2,1,0,0]);
+  }
+});
+
 test('sequence diagram panning still stops at its document bounds', () => {
   const view={data:{uml:{kind:'sequence'}},initial:[100,200,1000,700],box:[-500,-500,800,600],
     svg:{getBoundingClientRect:()=>({left:0,top:0,width:800,height:600}),setAttribute(){}}};
@@ -640,6 +663,23 @@ test('sequence diagram panning still stops at its document bounds', () => {
   view.box=[2000,2000,800,600];
   Diagram.prototype.update.call(view);
   assert.deepEqual(view.box,[300,300,800,600]);
+});
+
+test('cached SQD note symbols render folded notes with blank lines and complete wrapped URLs inside pan bounds', t => {
+  const svg = mockSvg(t);
+  Object.assign(svg,{replaceChildren(){},classList:{toggle(){}},getBoundingClientRect:()=>({width:320,height:240})});
+  const view = {svg,container:{dispatchEvent(){}},notice:{},traceAssociation(){},clearLabels(){},update(){}};
+  const url = 'https://example.test/'+'abcdefgh'.repeat(12);
+  Diagram.prototype.render.call(view,{uml:{kind:'sequence',participants:[],rows:[]},symbols:[
+    {id:'standalone',nativeClass:'_Ent2_Note',fields:{Text:`New version:\n\n${url}`,Position:'4000 2000',Width:'320',Height:'100'}}
+  ]});
+  const group = svg.children.find(node=>node.dataset.symbolId==='standalone');
+  assert.ok(group.children.some(node=>node.tag==='path' && node.attrs.class==='graphics-divider'));
+  const lines = group.children.find(node=>node.tag==='text').children.map(span=>span.textContent);
+  assert.deepEqual(lines.slice(0,2),['New version:','']);
+  assert.ok(lines.length>3);
+  assert.equal(lines.slice(2).join(''),url);
+  assert.ok(view.initial[0]+view.initial[2]>=1296 && view.initial[1]+view.initial[3]>630);
 });
 
 const item = (id, name, nativeClass) => ({ id, name, nativeClass, nativeId: id });

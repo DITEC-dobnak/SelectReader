@@ -492,8 +492,24 @@ export function classLayout(data, measure = value => String(value).length * 9, s
   return { nodes, groups, fanRoutes, width: Math.max(500, ...nodes.map(node => node.x + node.width + 90)), height: y + 40 };
 }
 
-export function sequenceLayout(data, { detailedSteps = false } = {}) {
-  const sourceRows = [...data.rows,...(data.unplaced ?? [])];
+export function numberedRows(rows,symbols) {
+  const steps=new Map(symbols.map(s=>[s.id,String(s.fields?.StepType)]));
+  const levels=[{prefix:'',counter:0,depth:0}],placed=new Map();
+  return rows.map(r=>{
+    if(r.kind!=='note')return {...r,depth:placed.get(r.stepId)??r.depth};
+    const rawDepth=r.depth??0, level=levels[rawDepth],type=steps.get(r.id);
+    const branch=type==='4', end=['2','5','7'].includes(type);
+    const number=branch||end?'':`${level.prefix}${++level.counter}`;
+    const depth=number?level.depth:Math.max(0,level.depth-1);
+    levels[rawDepth+1]=branch?level:{prefix:number?`${number}.`:level.prefix,counter:0,depth:depth+1};
+    placed.set(r.id,depth);
+    return {...r,depth,number};
+  });
+}
+
+export function sequenceLayout(data, { detailedSteps = false, symbols = [] } = {}) {
+  const ordered = symbols.some(s=>s.fields?.StepType != null) ? numberedRows(data.rows,symbols) : data.rows;
+  const sourceRows = [...ordered,...(data.unplaced ?? [])];
   const descriptionX = Math.max(112, ...sourceRows.map(row => 26 + (row.number?.length ?? 0) * 7));
   let descriptionWidth = 550;
   for (const row of sourceRows) {
@@ -549,8 +565,8 @@ function sequenceGuides(rows) {
   }
 }
 
-export function comparisonSequenceLayouts(left,right,aliases=[]) {
-  const layouts=[left,right].map(data=>sequenceLayout(data,{detailedSteps:true}));
+export function comparisonSequenceLayouts(left,right,aliases=[],symbols=[]) {
+  const layouts=[left,right].map((data,i)=>sequenceLayout(data,{detailedSteps:true,symbols:symbols[i]}));
   const [a,b]=layouts.map(layout=>{
     const blocks=[];
     for(const row of layout.rows) {
@@ -1182,6 +1198,13 @@ function stereotypePalette(stereotype) {
 
 function sequenceDiagram(svg, data, onOpen, options) {
   const layout = options.sequenceLayout ?? sequenceLayout(data, options), positions = new Map(layout.participants.map(participant => [participant.id, participant.x]));
+  const captions = document.createElement('canvas').getContext('2d');
+  captions.font = '12px Arial, sans-serif';
+  let width = layout.width;
+  const caption = (group, line, x, y) => {
+    text(group, line, x, y, { 'font-size': 12, 'text-anchor': 'start' });
+    width = Math.max(width, x + captions.measureText(line).width + 12);
+  };
   const defs = element('defs');
   const marker = element('marker', { id: 'uml-message-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' });
   marker.append(element('path', { d: 'M 0 0 L 10 5 L 0 10 Z', fill: '#111' }));
@@ -1268,7 +1291,7 @@ function sequenceDiagram(svg, data, onOpen, options) {
       group.append(element('line', { x1: x, y1: row.y - 6, x2: x + 145, y2: row.y - 6, stroke: '#111' }),
         element('circle', { cx: x + 145, cy: row.y - 6, r: 4, fill: 'white', stroke: '#111' }));
       group.append(element('line',{x1:x,y1:row.y-6,x2:x+145,y2:row.y-6,class:'connection-hit','aria-hidden':'true'}));
-      row.lines.forEach((line, index) => text(group, line, x + 35, row.y + 8 + index * 15, { 'text-anchor': 'start', 'font-size': 12 }));
+      row.lines.forEach((line, index) => caption(group, line, x + 35, row.y + 8 + index * 15));
     } else {
       const source = positions.get(row.source), destination = positions.get(row.destination);
       if (source === undefined || destination === undefined) throw new Error('Missing verified sequence participant.');
@@ -1284,10 +1307,7 @@ function sequenceDiagram(svg, data, onOpen, options) {
         : element('line',{x1:source,y1:row.y,x2:destination,y2:row.y,class:'connection-hit','aria-hidden':'true'}));
       if (!row.event) group.append(element('rect', { x: destination - 3, y: row.y, width: 6, height: 10, fill: '#ccc', stroke: '#222' }));
       const captionX = source === destination ? source + 45 : (source + destination) / 2;
-      row.lines.forEach((line, index) => {
-        text(group, line, captionX, row.y + 13 + index * 15, { 'font-size': 12, 'text-anchor': 'start' });
-        layout.width = Math.max(layout.width, captionX + line.length * 8 + 12);
-      });
+      row.lines.forEach((line, index) => caption(group, line, captionX, row.y + 13 + index * 15));
     }
     layer.append(group);
     if (row.guideEnd !== undefined) {
@@ -1296,7 +1316,7 @@ function sequenceDiagram(svg, data, onOpen, options) {
         y1:row.y + row.height - 12, y2:row.guideEnd, 'aria-hidden':'true' }));
     }
   }
-  return { box: [0, 0, layout.width, layout.height], chunks,
+  return { box: [0, 0, width, layout.height], chunks,
     notice: '' };
 }
 

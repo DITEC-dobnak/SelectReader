@@ -11,6 +11,11 @@ Z [najnovšieho vydania](https://github.com/DITEC-dobnak/SelectReader/releases/l
 
 ## Vyhľadávanie v diagramoch
 
+Pravý panel s detailmi má vlastné miesto vedľa diagramu. Pri zmene šírky alebo zbalení panela sa šírka plátna automaticky prispôsobí.
+
+V sekvenčných diagramoch sa okrem krokov zobrazujú aj samostatné poznámky (Notes). Ich text nájdeš aj cez **Inside diagrams**.
+Riadky „inak“, koniec podmienky a koniec sekcie nemajú vlastné číslo. Kroky vo vetve „inak“ pokračujú v číslovaní predchádzajúcej vetvy.
+
 V záložke **Diagrams** zadaj text do vyhľadávača vľavo hore. **Diagram names** sú zhody v názvoch, **Inside diagrams** sú zhody v texte uložených diagramov. Počet pri nadpise označuje diagramy. Kliknutím na ukážku otvoríš diagram s vyhľadaným textom; šípkami prejdeš na ďalšie výskyty. Hľadanie rešpektuje vybraný typ diagramu aj po vymazaní dotazu. Ak chceš hľadať vo všetkých typoch, vyber **All**.
 
 ## Porovnanie zmien toho istého modelu

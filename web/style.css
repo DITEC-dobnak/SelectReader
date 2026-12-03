@@ -441,6 +441,8 @@ body, button, summary { user-select: text; }
   body main:has(> #catalog.collapsed) { grid-template-columns: 36px minmax(0, 1fr); }
 }
 .class-inspector { position: absolute; inset-block: 0; right: 0; z-index: 1; width: var(--inspector-size); background: white; border-left: 1px solid var(--border); padding: 12px; overflow: auto; overflow-wrap: anywhere; }
+.diagram-stage:not([data-dock=bottom]) > :is(.inspector-divider, .class-inspector) { position: relative; inset: auto; flex: none; }
+.diagram-stage:not([data-dock=bottom]) > .class-inspector { contain: size; }
 .close-inspector { float: right; display: grid; place-items: center; width: 30px; height: 26px; padding: 0; }
 .close-inspector::before { content: ""; width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); }
 .dock-inspector { float: right; display: inline-flex; margin-right: 4px; border: 1px solid var(--border); border-radius: 6px; }

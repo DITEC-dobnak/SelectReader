@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.6.3 - 3.12.2026
+
+- Fixed step numbering and note display in sequence diagrams.
+
 ## v1.6.2 - 3.12.2026
 
 - You can now search inside locally saved diagrams from the left sidebar.

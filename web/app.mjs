@@ -2133,7 +2133,7 @@ async function showComparisonDiagrams(change,selections) {
   }));
   if(request!==comparisonRender)return;
   const layouts=diagrams.every(data=>data?.uml?.kind==='sequence')
-    ? comparisonSequenceLayouts(diagrams[0].uml,diagrams[1].uml,change.sequenceAliases) : [];
+    ? comparisonSequenceLayouts(diagrams[0].uml,diagrams[1].uml,change.sequenceAliases,diagrams.map(d=>d.symbols)) : [];
   comparisonViews.forEach((view,side)=>{
     if(!diagrams[side])return;
     try {

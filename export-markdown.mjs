@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { displayedAssociationEnds } from './web/uml.mjs';
+import { displayedAssociationEnds, numberedRows } from './web/uml.mjs';
 
 const types = ['Process Hierarchy', 'Process Thread', 'BPMN', 'BMM', 'Use Case', 'Class', 'Object Collaboration',
   'Object Sequence', 'Activity', 'State', 'Entity Relationships', 'Table Relationships', 'General Graphics', 'Text'];
@@ -54,20 +54,6 @@ export function operationAnchors(classes) {
     used.add(id);anchors.set(o.id,id);
   }
   return anchors;
-}
-function numberedRows(rows,symbols) {
-  const steps=new Map(symbols.map(s=>[s.id,String(s.fields.StepType)]));
-  const levels=[{prefix:'',counter:0,depth:0}],placed=new Map();
-  return rows.map(r=>{
-    if(r.kind!=='note')return {...r,depth:placed.get(r.stepId)??r.depth};
-    const level=levels[r.depth],type=steps.get(r.id);
-    const branch=type==='4', end=['2','5','7'].includes(type);
-    const number=branch||end?'':`${level.prefix}${++level.counter}`;
-    const depth=number?level.depth:Math.max(0,level.depth-1);
-    levels[r.depth+1]=branch?level:{prefix:number?`${number}.`:level.prefix,counter:0,depth:depth+1};
-    placed.set(r.id,depth);
-    return {...r,depth,number};
-  });
 }
 const meta = s => [`- Model: ${md(s.model)}`, `- Repository: ${md(s.repository)}`];
 const anchor = (type,id) => `${type}-${id}`;

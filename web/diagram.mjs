@@ -435,7 +435,7 @@ export function diagramLabel(fields) {
     ? '' : label;
 }
 
-function diagramTextLayout(label, width, fontFamily = '"Segoe UI", sans-serif', fontWeight = 'normal', preserveBlankLines = false) {
+function diagramTextLayout(label, width, fontFamily = '"Segoe UI", sans-serif', fontWeight = 'normal', preserveBlankLines = false, wrapLongWords = false) {
   const context = document.createElement('canvas').getContext('2d');
   context.font = `${fontWeight} 40px ${fontFamily}`;
   const lines = [];
@@ -445,6 +445,14 @@ function diagramTextLayout(label, width, fontFamily = '"Segoe UI", sans-serif', 
       const next = line ? `${line} ${word}` : word;
       if (line && context.measureText(next).width > width) { lines.push(line); line = word; }
       else line = next;
+      if (wrapLongWords && context.measureText(line).width > width) {
+        let part = '';
+        for (const char of line) {
+          if (part && context.measureText(part + char).width > width) { lines.push(part); part = ''; }
+          part += char;
+        }
+        line = part;
+      }
     }
     if (line || preserveBlankLines) lines.push(line);
   }
@@ -476,7 +484,7 @@ function symbolColor(value) {
 }
 
 let graphicsGradientId = 0;
-function renderStyledSymbol(group, symbol, label) {
+function renderStyledSymbol(group, symbol, label, noteLayout) {
   const g = symbol.geometry, fields = symbol.fields, form = symbol.nativeClass === '_Ent2_Form', state = stateSymbol(symbol);
   const note = symbol.nativeClass === '_Ent2_Note', table = tableSymbol(symbol);
   group.setAttribute('class',`symbol graphics-symbol${state ? ' state-symbol' : note ? ' state-note' : table ? ` table-symbol${symbol.nativeClass === '_Ent2_TRDView' ? ' table-view' : ''}` : ''}`);
@@ -508,7 +516,7 @@ function renderStyledSymbol(group, symbol, label) {
       group.append(svgElement('path',{d,fill,class:'graphics-shape'}));
       group.append(svgElement('path',{d:`M ${right-fold} ${g.y} V ${g.y+fold} H ${right}`,class:'graphics-divider'}));
     }
-    const text = label.trimEnd(), layout = diagramTextLayout(text,g.width-24,'Arial, sans-serif','normal',true);
+    const text = label.trimEnd(), layout = noteLayout ?? diagramTextLayout(text,g.width-24,'Arial, sans-serif','normal',true);
     diagramText(group,text,g.x+12,g.y+48,g.width-24,
       {class:'graphics-text','font-family':'Arial, sans-serif','text-anchor':'start'},layout);
     return;
@@ -823,7 +831,28 @@ export class Diagram {
     if (data.uml) {
       const rendered = renderUml(this.svg, data.uml, this.onOpen, { detailedSteps: true, sequenceLayout, comparison, symbols: data.symbols,
         showAssociatedAttributes: this.showAssociatedAttributes, showOperations: this.showOperations });
-      const [left, top, docWidth, docHeight] = rendered.box;
+      let [left, top, docWidth, docHeight] = rendered.box;
+      if (data.uml.kind === 'sequence') {
+        let right = left + docWidth, bottom = top + docHeight;
+        for (const symbol of data.symbols ?? []) {
+          if (symbol.nativeClass !== '_Ent2_Note') continue;
+          const label = symbol.fields.Text || descriptionText(symbol.fields.Description) || '';
+          const scale = .3;
+          const g = geometry(symbol) ?? {x: 24/scale, y: (bottom+12)/scale};
+          g.width = Math.max(80,g.width || 600);
+          const layout = diagramTextLayout(label.trimEnd(),g.width-24,'Arial, sans-serif','normal',true,true);
+          g.height = Math.max(g.height || 0,layout.height+24);
+          // Native notes use the same 0.3 coordinate scale as SQD participant spacing.
+          const group = svgElement('g',{transform:`scale(${scale})`});
+          group.dataset.symbolId = symbol.id;
+          group.dataset.copyText = label;
+          renderStyledSymbol(group,{...symbol,geometry:g},label,layout);
+          this.svg.append(group);
+          left = Math.min(left,g.x*scale); top = Math.min(top,g.y*scale);
+          right = Math.max(right,(g.x+g.width+8)*scale); bottom = Math.max(bottom,(g.y+g.height+8)*scale);
+        }
+        docWidth = right-left; docHeight = bottom-top;
+      }
       const leftGutter = 24;
       this.initial = [left - leftGutter, top, docWidth + leftGutter, docHeight];
       if (data.uml.kind === 'sequence') {
