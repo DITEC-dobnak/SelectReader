@@ -1,3 +1,11 @@
+export function sequenceOwners(relations) {
+  return relations.filter(r => r.role === '_Ent2_ObjectSequenceDiagram_To_ParentOSD').map(r => r.item);
+}
+
+export function sequenceProbes(relations) {
+  return relations.filter(r => r.item.nativeClass === '_Ent2_OSDProbe' && r.role.endsWith('_To_OSDProbe')).map(r => r.item);
+}
+
 const categories = [
   ['Business Motivation Model', /^(?:BMD|BMM)/],
   ['BPMN', /^BPMN/],

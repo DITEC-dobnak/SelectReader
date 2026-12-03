@@ -3,6 +3,7 @@
 ## v1.6.2 - 3.12.2026
 
 - You can now search inside locally saved diagrams from the left sidebar.
+- Local copies now save sequence diagram references after downloading diagrams and fetch other missing details when you open them.
 
 ## v1.6.1 - 3.12.2026
 

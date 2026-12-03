@@ -29,4 +29,4 @@ V zozname **Local copies** spoznáš neúplnú kópiu podľa poznámky na samost
 
 V oboch výberoch **Compare** aj v ich rozbalených zoznamoch je na prvom riadku tučný názov kópie a na druhom server, dátum a čas uloženia. Dialógové okná môžeš zavrieť kliknutím mimo nich. Zatvorenie indikátora priebehu nezruší už spustenú operáciu.
 
-Počas načítavania katalógu ešte údaje nie sú úplné. Po načítaní katalógu môžeš pracovať; s porovnaním počkaj, kým sa uložia všetky diagramy. Keď otvoríš neúplnú lokálnu kópiu, Reader automaticky pokračuje v sťahovaní chýbajúcich diagramov zo servera do tej istej kópie. Už uložené diagramy neprepisuje.
+Po načítaní katalógu môžeš pracovať ďalej. Reader na pozadí uloží najprv diagramy a potom referencie pre **Referenced by** v sekvenčných diagramoch. Oznam zostane zobrazený počas oboch krokov. Ak otvoríš existujúcu lokálnu kópiu, Reader v nej doplní len to, čo chýba. Ostatné chýbajúce detaily stiahne zo servera pri otvorení a uloží ich do tej istej kópie. Už uložené detaily neprepisuje.

@@ -53,7 +53,7 @@ test('model history shows repository/model and only dates the local copy, to the
   }
 });
 
-test('download guidance remains visible after indexing until all diagrams are saved', async () => {
+test('download guidance remains visible after indexing until diagrams and references are saved', async () => {
   const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
   const render = source.slice(source.indexOf('  const indexing =', source.indexOf('function renderState()')), source.indexOf("  $('diagram-downloads').hidden"));
   const elements = {}, $ = id => elements[id] ??= {};
@@ -69,9 +69,15 @@ test('download guidance remains visible after indexing until all diagrams are sa
     state.offline = offline;
     update();
     assert.equal($('download-guidance').hidden,false);
-    assert.equal($('download-guidance').textContent,'You can keep working. For comparison, wait until the catalog and all diagrams are saved.');
+    assert.match($('download-guidance').textContent,/You can keep working/);
   }
+  const guidance = $('download-guidance').textContent;
   state.diagramDownloads.saved = 1145;
+  state.diagramDownloads.references = {saved:1,total:2,failed:['retrying']};
+  update();
+  assert.equal($('download-guidance').hidden,false);
+  assert.equal($('download-guidance').textContent,guidance);
+  Object.assign(state.diagramDownloads.references,{saved:2,failed:[]});
   update();
   assert.equal($('download-guidance').hidden,true);
 });

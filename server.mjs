@@ -18,6 +18,7 @@ import { loadNativeCatalog, loadNativeDetail, withNativeDetails } from './native
 import { ExportJob, maxConcurrentReads } from './model-export.mjs';
 import { chooseExportFolder, openExportFolder } from './export-folder.mjs';
 import { diagnosticLog } from './diagnostic-log.mjs';
+import { sequenceOwners, sequenceProbes } from './web/relationships.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -275,10 +276,30 @@ export class Reader {
   }
   async downloadDiagrams(signal, logger) {
     const diagrams = [...this.entries.values()].filter(entry => isDiagram(entry.type));
-    let queue = diagrams.filter(entry => !this.hasUsableDetail(entry.id));
+    await this.downloadDetails(diagrams, signal, logger, this, 'diagramDownloads');
+    if (signal.aborted) return;
+
+    const owners = new Map(), probes = new Map();
+    for (const entry of diagrams) {
+      if (entry.type !== 'Object Sequence Diagram' && entry.nativeClass !== '_Ent2_ObjectSequenceDiagram') continue;
+      const detail = this.details.get(entry.id);
+      for (const owner of sequenceOwners(detail.relations ?? [])) owners.set(owner.id, owner);
+      for (const symbol of detail.diagram?.symbols ?? [])
+        if (symbol.nativeClass === '_Ent2_OSDProbe' && symbol.target) owners.set(symbol.target.id, symbol.target);
+    }
+    if (!owners.size) return;
+    await this.downloadDetails([...owners.values()], signal, logger, this.diagramDownloads, 'references');
+    if (signal.aborted) return;
+    for (const id of owners.keys())
+      for (const probe of sequenceProbes(this.details.get(id).relations ?? [])) probes.set(probe.id, probe);
+    if (probes.size) await this.downloadDetails([...probes.values()], signal, logger, this.diagramDownloads, 'references');
+  }
+  async downloadDetails(entries, signal, logger, state, key) {
+    let queue = entries.filter(entry => !this.hasUsableDetail(entry.id));
     const errors = new Map();
-    const progress = this.diagramDownloads = {
-      total: diagrams.length, saved: diagrams.length - queue.length, get failed() { return [...errors.values()]; },
+    const total = entries.length + (state[key]?.total ?? 0);
+    const progress = state[key] = {
+      total, saved: total - queue.length, get failed() { return [...errors.values()]; },
     };
     let next = 0, attempt = 1, remaining = [];
     const worker = async (batchSize) => {
@@ -302,7 +323,7 @@ export class Reader {
           if (signal.aborted) return;
           remaining.push(entry);
           errors.set(entry.id, `${entry.name} · #${attempt}: ${error.message}`);
-          logger.error({event:'diagram-download-requeued',code:error.code ?? 'MODEL_READ',attempt,
+          logger.error({event:key === 'references' ? 'reference-download-requeued' : 'diagram-download-requeued',code:error.code ?? 'MODEL_READ',attempt,
             status:error.status,serverCode:error.serverCode,source:error.stack?.match(/[/\\]([\w-]+\.mjs:\d+:\d+)\)?(?:\n|$)/)?.[1]});
         }
       }
@@ -333,8 +354,8 @@ export class Reader {
     if (this.pendingDetails.has(id)) return this.pendingDetails.get(id);
     if (!refresh && this.hasUsableDetail(id)) return { ...cachedDetailForDisplay(this.details.get(id)), cached: true };
     const entry = this.entries.get(id);
-    if (this.offline && this.selection?.copyId && (refresh || !isDiagram(entry?.type)))
-      throw Object.assign(new Error('Only details saved in this local copy are available.'), { status: refresh ? 409 : 404 });
+    if (this.offline && this.selection?.copyId && refresh && this.details.has(id))
+      throw Object.assign(new Error('Saved details cannot be replaced in this local copy.'), { status: 409 });
     if (this.offline && (!this.selection?.modelId || !entry?.nativeClass || !entry.nativeId))
       throw Object.assign(new Error('This older copy lacks the identifiers needed to load the remaining details. Open the model online.'), { status: refresh ? 409 : 404 });
     const generation = this.generation, selection = this.selection, signal = this.controller?.signal;

@@ -963,6 +963,38 @@ test('opening a named local copy resumes missing diagrams in place without repla
   assert.deepEqual(details.get(missing.id),{diagram:{symbols:[]}});
 });
 
+test('named copies save SQD caller references after diagrams and fetch other details on demand', async t => {
+  const { reader, cache } = await setup(t, {retryDelay: 1});
+  const target = {...selection, modelId:'00010002000000ff', copyId:crypto.randomUUID()};
+  const entry = (nativeClass,type) => ({id:crypto.randomUUID(), nativeId:'0001000200000001', nativeClass, type, name:type});
+  const sqd = entry('_Ent2_ObjectSequenceDiagram','Object Sequence Diagram');
+  const owner = entry('_Ent2_Operation','Operation'), probe = entry('_Ent2_OSDProbe','OSD Probe');
+  const other = entry('_Ent2_Class','Class');
+  const data = new Map([
+    [sqd.id,{diagram:{symbols:[]},relations:[{role:'_Ent2_ObjectSequenceDiagram_To_ParentOSD',item:owner}]}],
+    [owner.id,{relations:[{role:'_Ent2_Operation_To_OSDProbe',item:probe}]}],
+    [probe.id,{relations:[{role:'_Ent2_Symbol_To_Diagram',item:sqd}]}],
+    [other.id,{relations:[]}],
+  ]);
+  const calls = [];
+  let retry = true;
+  const load = async (_, {id}) => {
+    calls.push(id);
+    if (id === probe.id && retry) { retry = false; throw new Error('Temporary reference failure'); }
+    return data.get(id);
+  };
+  await cache.save({...snapshot, selection:target, entries:[sqd,other], details:[]});
+  await reader.openOffline(target,load,{error(){}});
+  await reader.diagramJob;
+  assert.deepEqual(calls,[sqd.id,owner.id,probe.id,probe.id]);
+  assert.deepEqual(reader.state().diagramDownloads.references,{total:2,saved:2,failed:[]});
+  await reader.detail(other.id);
+  await reader.openOffline(target,load);
+  await reader.diagramJob;
+  for (const [id,detail] of data) assert.deepEqual((await reader.detail(id)).relations,detail.relations);
+  assert.deepEqual(calls,[sqd.id,owner.id,probe.id,probe.id,other.id]);
+});
+
 test('failed offline selection preserves the previously opened copy', async t => {
   const { reader, cache } = await setup(t);
   await cache.save(snapshot);
@@ -1066,7 +1098,7 @@ test('renaming a local copy preserves its diagrams across fresh downloads of the
   const opened = await (await post('/api/open', { ...saved, offline: true }, origin)).json();
   assert.equal(opened.selection.localName, 'Before review');
   assert.equal((await reader.detail(diagram.id)).diagram.symbols.length, 1);
-  await assert.rejects(reader.detail(diagram.id, true), /Only details saved/);
+  await assert.rejects(reader.detail(diagram.id, true), /cannot be replaced/);
   const second = await (await post('/api/open', { ...source, newCopy: true }, origin)).json();
   assert.equal(second.selection.localName, `${fresh.localName}_v2`);
   assert.notEqual(second.selection.copyId, fresh.copyId);

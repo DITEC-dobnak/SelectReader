@@ -1,6 +1,6 @@
 import { Diagram, textMatches } from './diagram.mjs';
 import { comparisonSequenceLayouts, descriptionText } from './uml.mjs';
-import { groupRelationshipCategories, groupRelationshipChildren } from './relationships.mjs';
+import { groupRelationshipCategories, groupRelationshipChildren, sequenceOwners, sequenceProbes } from './relationships.mjs';
 import { searchableSelect } from './searchable-select.mjs';
 import { renderChangelog } from './changelog.mjs';
 import { orderedTabs, tabDropOrder } from './tab-order.mjs';
@@ -945,18 +945,19 @@ function renderState() {
   const indexing = !!selection && !state.offline && status.phase === 'loading';
   $('catalog-loading').hidden = !indexing;
   if (indexing) setText('catalog-progress', `Loading catalog${status.current ? ` · ${status.current}` : '…'}`);
-  const downloads = state.diagramDownloads;
+  const downloads = state.diagramDownloads?.references ?? state.diagramDownloads;
   const complete = downloads?.total && state.catalogComplete && downloads.saved === downloads.total && !downloads.failed.length;
   const pendingDiagrams = downloads?.total > 0 && (downloads.saved < downloads.total || downloads.failed.length > 0);
   const hint = $('download-guidance');
   hint.hidden = !(indexing || pendingDiagrams);
   if (!hint.hidden) setText('download-guidance', indexing || !state.catalogComplete
     ? 'Please wait for the catalog to load. The data is not yet complete.'
-    : 'You can keep working. For comparison, wait until the catalog and all diagrams are saved.');
+    : 'You can keep working. For comparison, wait until the catalog, diagrams and references are saved.');
   $('diagram-downloads').hidden = !downloads?.total;
   if (downloads?.total) {
-    setText('diagram-downloads', complete ? 'Complete catalog and diagrams' :
-      `Diagrams saved: ${downloads.saved} / ${downloads.total}${downloads.failed.length ? ` · Retrying: ${downloads.failed.length}` : ''}`);
+    const references = !!state.diagramDownloads?.references;
+    setText('diagram-downloads', complete ? (references ? 'Complete catalog, diagrams and references' : 'Complete catalog and diagrams') :
+      `${references ? 'References' : 'Diagrams'} saved: ${downloads.saved} / ${downloads.total}${downloads.failed.length ? ` · Retrying: ${downloads.failed.length}` : ''}`);
     $('diagram-downloads').title = downloads.failed.join('\n');
   }
   $('retry-index').hidden = !selection || (state.offline && !!selection.copyId) || ['connecting','loading'].includes(status.phase);
@@ -1720,10 +1721,10 @@ async function loadLinks(detail, isProbe, current) {
   };
   const owners = [];
   if (isProbe) owners.push(detail.relations);
-  else for (const id of new Set(detail.relations.filter(r=>r.role==='_Ent2_ObjectSequenceDiagram_To_ParentOSD').map(r=>r.item.id)))
+  else for (const id of new Set(sequenceOwners(detail.relations).map(item=>item.id)))
     owners.push(await readRelations(id));
   const callers = new Map();
-  for (const id of new Set(owners.flat().filter(r=>r.item.nativeClass==='_Ent2_OSDProbe' && r.role.endsWith('_To_OSDProbe')).map(r=>r.item.id)))
+  for (const id of new Set(sequenceProbes(owners.flat()).map(item=>item.id)))
     for (const r of await readRelations(id))
       if (r.role==='_Ent2_Symbol_To_Diagram' && r.item.nativeClass==='_Ent2_ObjectSequenceDiagram') callers.set(r.item.id,r.item);
   return [...callers.values()].sort((a,b)=>a.name.localeCompare(b.name,'en'));
