@@ -53,6 +53,37 @@ test('model history shows repository/model and only dates the local copy, to the
   }
 });
 
+test('compare picker starts with blank selections and requires two different copies', async () => {
+  const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
+  const left = {value:''}, right = {value:''}, run = {disabled:false};
+  const context = {
+    Option: class {
+      constructor(text, value, defaultSelected, selected) {
+        Object.assign(this, {text, value, defaultSelected, selected});
+      }
+    },
+    compareCopies: [{}, {}], compareLeft:left, compareRight:right, $:() => run,
+  };
+  const picker = runInNewContext(
+    source.slice(source.indexOf('function comparePlaceholder()'),source.indexOf('compareLeft.onchange=')) +
+    '\n({comparePlaceholder, updateCompareSelection});',
+    context,
+  );
+  const placeholder = picker.comparePlaceholder();
+  assert.equal(placeholder.value,'');
+  assert.equal(placeholder.selected,true);
+  assert.equal(placeholder.disabled,true);
+  picker.updateCompareSelection();
+  assert.equal(run.disabled,true);
+  left.value = '0';
+  right.value = '1';
+  picker.updateCompareSelection();
+  assert.equal(run.disabled,false);
+  right.value = '0';
+  picker.updateCompareSelection();
+  assert.equal(run.disabled,true);
+});
+
 test('download guidance remains visible after indexing until diagrams and references are saved', async () => {
   const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
   const render = source.slice(source.indexOf('  const indexing =', source.indexOf('function renderState()')), source.indexOf("  $('diagram-downloads').hidden"));

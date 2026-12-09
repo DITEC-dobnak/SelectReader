@@ -2176,8 +2176,13 @@ function compareOption(copy, index) {
   option.append(label);
   return option;
 }
+function comparePlaceholder() {
+  const option = new Option('Select a local copy…', '', true, true);
+  option.disabled = true;
+  return option;
+}
 function updateCompareSelection() {
-  $('compare-run').disabled=compareCopies.length<2 || compareLeft.value===compareRight.value;
+  $('compare-run').disabled=compareCopies.length<2 || !compareLeft.value || !compareRight.value || compareLeft.value===compareRight.value;
 }
 compareLeft.onchange=compareRight.onchange=updateCompareSelection;
 $('compare-dismiss').onclick=()=>comparePicker.close();
@@ -2186,7 +2191,9 @@ comparePicker.onclose=()=>{compareToken++;};
 $('compare-models').onclick=async()=>{
   const token=++compareToken;
   comparePicker.showModal();
-  compareCopies=[]; compareLeft.length=compareRight.length=0; updateCompareSelection();
+  compareCopies=[];
+  compareLeft.replaceChildren(comparePlaceholder()); compareRight.replaceChildren(comparePlaceholder());
+  updateCompareSelection();
   setText('compare-status','Checking local copies…');
   try {
     const history=await api('/api/history');
@@ -2194,7 +2201,6 @@ $('compare-models').onclick=async()=>{
     compareCopies=history.filter(c=>c.comparable);
     for(const select of [compareLeft,compareRight])
       select.append(...compareCopies.map(compareOption));
-    if(compareCopies.length>=2)compareRight.selectedIndex=1;
     setText('compare-status',compareCopies.length<2?'Two fully downloaded local copies are required.':'');
     updateCompareSelection();
   } catch(error) { if(token===compareToken)setText('compare-status',error.message); }
