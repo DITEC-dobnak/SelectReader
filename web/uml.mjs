@@ -1251,8 +1251,8 @@ function sequenceDiagram(svg, data, onOpen, options) {
       ...(line.length * 6.5 > width - 4 ? { textLength: width - 4, lengthAdjust: 'spacingAndGlyphs' } : {}) }));
     svg.append(group);
   }
-  const chunks=[];
-  let layer=svg;
+  const chunks=[], stepGuides=new Map();
+  let layer=svg, step;
   for (const [rowIndex,row] of layout.rows.entries()) {
     if(options.comparison && layout.rows.length>100) {
       if(!chunks.length || row.y-chunks.at(-1).top>=640) {
@@ -1276,17 +1276,20 @@ function sequenceDiagram(svg, data, onOpen, options) {
     }
     group.dataset.text = normalize(row.kind === 'note' ? row.text : row.label);
     group.dataset.copyText = row.kind==='note' ? row.text : row.label?.replace(/^«probe»\s*/,'') ?? '';
+    let endpointX, endpointY;
     if (row.kind === 'note') {
       interactive(group, { id: row.id }, onOpen);
       const title = element('title');
       title.textContent = row.text;
       group.append(title);
       const x = layout.descriptionX + row.indent;
+      step = {id:row.id, group, x, y:row.y-6, lines:row.lines};
       text(group, row.number ?? '', 12, row.y, { class: 'sequence-step-number', 'text-anchor': 'start', 'font-size': 12 });
       row.lines.forEach((line, index) => text(group, line, x, row.y + index * 15, { 'text-anchor': 'start', 'font-size': 12 }));
     } else if (row.kind === 'probe') {
       const x = positions.get(row.participant);
       if (x === undefined) throw new Error('Missing verified probe participant.');
+      endpointX=x; endpointY=row.y-6;
       interactive(group, row.target, onOpen, 'sequence');
       group.append(element('line', { x1: x, y1: row.y - 6, x2: x + 145, y2: row.y - 6, stroke: '#111' }),
         element('circle', { cx: x + 145, cy: row.y - 6, r: 4, fill: 'white', stroke: '#111' }));
@@ -1295,6 +1298,7 @@ function sequenceDiagram(svg, data, onOpen, options) {
     } else {
       const source = positions.get(row.source), destination = positions.get(row.destination);
       if (source === undefined || destination === undefined) throw new Error('Missing verified sequence participant.');
+      endpointX=Math.min(source,destination); endpointY=row.y;
       interactive(group, row.target, onOpen, 'message');
       const arrow = row.event ? 'url(#uml-event-arrow)' : 'url(#uml-message-arrow)';
       if (source === destination) group.append(element('polyline', { points: `${source},${row.y} ${source + 90},${row.y} ${source + 90},${row.y + 28} ${source},${row.y + 28}`,
@@ -1310,13 +1314,22 @@ function sequenceDiagram(svg, data, onOpen, options) {
       row.lines.forEach((line, index) => caption(group, line, captionX, row.y + 13 + index * 15));
     }
     layer.append(group);
+    if (endpointX !== undefined && row.stepId && row.stepId === step?.id) {
+      step.right ??= step.lines.reduce((right,line)=>Math.max(right,step.x+captions.measureText(line).width),step.x);
+      const guide=element('line',{class:'sequence-step-guide',x1:Math.min(step.right+5,endpointX),y1:step.y,
+        x2:endpointX,y2:endpointY,'aria-hidden':'true'});
+      layer.append(guide);
+      if (!stepGuides.has(step.group)) stepGuides.set(step.group,[]);
+      stepGuides.get(step.group).push(guide);
+      stepGuides.set(group,[guide]);
+    }
     if (row.guideEnd !== undefined) {
       const x = layout.descriptionX + Math.min(row.indent + 18, 180) - 10;
       layer.append(element('line', { class: 'sequence-branch-guide', x1:x, x2:x,
         y1:row.y + row.height - 12, y2:row.guideEnd, 'aria-hidden':'true' }));
     }
   }
-  return { box: [0, 0, width, layout.height], chunks,
+  return { box: [0, 0, width, layout.height], chunks, stepGuides,
     notice: '' };
 }
 

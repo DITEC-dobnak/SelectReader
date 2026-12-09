@@ -786,6 +786,7 @@ export class Diagram {
     this.tracedElements = connection
       ? [...this.svg.querySelectorAll('[data-connection]')].filter(element=>element.getAttribute('data-connection') === connection)
       : edge ? [edge] : [];
+    if (this.stepGuides?.has(edge)) this.tracedElements.push(...this.stepGuides.get(edge));
     for (const element of this.tracedElements) element.classList.add('traced');
     this.tracedEdge = edge;
     this.tracedConnection = connection;
@@ -814,6 +815,7 @@ export class Diagram {
   }
   render(data, sequenceLayout, comparison=false) {
     this.sequenceChunks=null;
+    this.stepGuides=null;
     clearTimeout(this.pendingTextClick);
     this.traceAssociation(null);
     this.clearLabels();
@@ -866,6 +868,7 @@ export class Diagram {
       } else this.fit();
       this.notice.textContent = rendered.notice;
       this.sequenceChunks=rendered.chunks;
+      this.stepGuides=rendered.stepGuides;
       return;
     }
     const bpmn = data.symbols.some(symbol => symbol.nativeClass?.startsWith('_Ent2_BPMN'));

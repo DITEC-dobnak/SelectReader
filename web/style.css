@@ -515,6 +515,8 @@ body:is(:has(#detail:not([hidden]) #diagram-panel:not([hidden])),:has(#diagram-p
 .diagram svg .connection-hit { fill: none; stroke: transparent; stroke-width: 9; vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: pointer; }
 .diagram svg .uml-sequence-note { pointer-events: bounding-box; }
 .diagram svg .sequence-branch-guide { display: none; pointer-events: none; stroke: var(--accent); stroke-width: 3; }
+.diagram svg .sequence-step-guide { display: none; pointer-events: none; stroke: var(--accent); stroke-width: 1; stroke-dasharray: 4 4; opacity: .65; vector-effect: non-scaling-stroke; }
+.diagram svg .sequence-step-guide.traced { display: inline; }
 .diagram svg .sequence-chunk.outside-view:not(:focus-within):not(:has(.traced)) { display: none; }
 .diagram svg .uml-sequence-note.traced + .sequence-branch-guide { display: inline; }
 .diagram svg.panning .connection-hit { cursor: grabbing; }

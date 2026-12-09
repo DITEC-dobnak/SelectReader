@@ -1499,6 +1499,26 @@ test('sequence connections own their line and captions, with hit targets for cal
   assert.ok(defs.children.some(n=>n.attrs.id==='uml-event-arrow-traced'));
 });
 
+test('a sequence step traces all its attachments, but a selected attachment traces only its own guide', t => {
+  const svg=mockSvg(t);
+  const {stepGuides}=renderUml(svg,{kind:'sequence',participants:[{id:'a',name:'A'},{id:'b',name:'B'}],rows:[
+    {kind:'note',id:'s',stepId:'s',text:'Choose item'},
+    {kind:'probe',id:'p',stepId:'s',participant:'b',label:'Open diagram'},
+    {kind:'message',id:'m',stepId:'s',source:'b',destination:'a',label:'Send'},
+    {kind:'note',id:'empty',stepId:'empty',text:'Done'},
+  ]},null);
+  const byId=id=>svg.children.find(n=>n.dataset.symbolId===id);
+  const [probe,message]=stepGuides.get(byId('s'));
+  assert.deepEqual(stepGuides.get(byId('p')),[probe]);
+  assert.deepEqual(stepGuides.get(byId('m')),[message]);
+  assert.ok(!stepGuides.has(byId('empty')));
+  const shaft=id=>byId(id).children.find(n=>n.tag==='line').attrs;
+  assert.deepEqual([probe.attrs.x2,probe.attrs.y2],[shaft('p').x1,shaft('p').y1]);
+  assert.deepEqual([message.attrs.x2,message.attrs.y2],[shaft('m').x2,shaft('m').y1]);
+  assert.equal(probe.attrs.y1,message.attrs.y1);
+  assert.ok(message.attrs.y2>probe.attrs.y2);
+});
+
 test('sequence branch guides span only descendants and stay outside the clickable row', t => {
   const svg=mockSvg(t), content='Complete step description '.repeat(20);
   renderUml(svg,{kind:'sequence',title:'Sequence',participants:[{id:'actor',name:'Actor'}],rows:[
