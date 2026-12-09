@@ -255,6 +255,10 @@ dialog::backdrop { background: #15284065; backdrop-filter: blur(3px); }
 #picker-busy[open] { display: flex; align-items: center; gap: 12px; width: fit-content; padding: 18px 24px; cursor: wait; }
 #picker-busy .spinner { width: 22px; height: 22px; }
 #compare-result { width: min(98vw, 2000px); height: 94vh; max-height: 94vh; box-sizing: border-box; }
+#compare-picker { width: min(1080px, 94vw); }
+@media (min-width: 651px) {
+  .compare-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 18px; }
+}
 #compare-picker select, #compare-picker select::picker(select) { appearance: base-select; }
 #compare-picker select::picker(select) { background: var(--surface, white); color: var(--ink, #34445f); border: 1px solid var(--border); }
 #compare-picker select > button { display: contents; }

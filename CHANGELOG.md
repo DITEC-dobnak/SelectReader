@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The **Compare local copies** dialog now shows the left and right dropdowns side by side, except on narrow screens. Clicking a label or the space above a dropdown no longer opens it.
+
 ## v1.6.3 - 3.12.2026
 
 - Fixed step numbering and note display in sequence diagrams.
