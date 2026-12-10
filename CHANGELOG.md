@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- The **Compare local copies** dialog no longer preselects copies; choose both copies manually before comparing.
-- The **Compare local copies** dialog now shows the left and right dropdowns side by side, except on narrow screens. Clicking a label or the space above a dropdown no longer opens it.
-- In sequence diagrams, clicking a step shows dashed lines to its messages and diagram references. Clicking a message or reference shows only its line back to the step.
+## v1.6.4 - 10.12.2026
+
+- Minor UX/UI improvements.
 
 ## v1.6.3 - 3.12.2026
 
