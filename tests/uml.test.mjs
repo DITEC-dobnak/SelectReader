@@ -1529,6 +1529,8 @@ test('sequence branch guides span only descendants and stay outside the clickabl
   ]},null,{detailedSteps:true});
   const rows=svg.children.filter(node=>node.attrs.class==='symbol uml-sequence-note');
   assert.equal(rows[0].dataset.copyText,content);
+  assert.equal(rows[0].attrs['aria-label'],content);
+  assert.ok(!rows[0].children.some(node=>node.tag==='title'));
   assert.ok(rows.every(row=>!row.children.some(node=>node.tag==='line')));
   const guides=svg.children.filter(node=>node.attrs.class==='sequence-branch-guide');
   assert.equal(guides.length,2);

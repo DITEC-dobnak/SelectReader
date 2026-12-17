@@ -1296,9 +1296,7 @@ function sequenceDiagram(svg, data, onOpen, options) {
           x2:layout.descriptionX + layout.descriptionWidth + 32, y2:y, 'aria-hidden':'true' }));
       }
       interactive(group, { id: row.id }, onOpen);
-      const title = element('title');
-      title.textContent = row.text;
-      group.append(title);
+      group.setAttribute('aria-label', row.text);
       const x = layout.descriptionX + row.indent;
       step = {id:row.id, group, x, y:row.y-6, lines:row.lines};
       text(group, row.number ?? '', 12, row.y, { class: 'sequence-step-number', 'text-anchor': 'start', 'font-size': 12 });

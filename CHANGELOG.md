@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Hovering over a step description in a sequence diagram no longer shows a tooltip that repeats the text and obscures the diagram.
+
 ## v1.7.0 - 17.12.2026
 
 - Drag the first vertical line in a sequence diagram to resize step descriptions and reposition the operations.
