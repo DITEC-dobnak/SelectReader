@@ -286,6 +286,25 @@ test('manual retry and closing the model cancel pending automatic retries', asyn
   assert.equal(reader.selection,null);
 });
 
+test('a persistently partial catalog stops after three retries and permits manual recovery', async t => {
+  const {reader}=await setup(t,{retryDelay:1});
+  const modelId='00010002000000ff', classes=['_Ent2_A'];
+  let calls=0;
+  const catalog=async (_, {onReady})=>{
+    onReady({modelId,contextId:'0001000200000011'});
+    if (++calls===5) return {complete:true};
+    return {complete:false,schemaClasses:classes,errors:[{className:classes[0],code:'TCP_TIMEOUT'}]};
+  };
+  await reader.openNative(selection,catalog,loadNativeDetail,{error(){}});
+  for(let i=0;i<100 && !reader.status.retriesStopped;i++) await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(calls,4);
+  assert.equal(reader.retryTimer,null);
+  assert.equal(reader.state().missingTypeCount,1);
+  await reader.openNative(reader.selection,catalog,loadNativeDetail,{error(){}},true);
+  await reader.job;
+  assert.equal(reader.catalogComplete,true);
+});
+
 test('schema changes stop automatic retries and report the error', async t => {
   const modelId='00010002000000ff', classes=['_Ent2_A'];
   let calls=0;
@@ -751,27 +770,52 @@ test('a diagram that succeeds on its queued retry is saved rather than marked fa
   assert.deepEqual((await cache.load(reader.selection)).details,snapshot.details);
 });
 
-test('native prefetch reuses bounded sessions for successive diagrams',async t=>{
+test('native prefetch shares separate display and export caches and reuses one session per worker',async t=>{
   const {reader,cache}=await setup(t);
   let active=0,peak=0;
   const batches=[];
+  const caches = new Set();
   reader.detailSession=async (_selection,_context,consume,options)=>{
     peak=Math.max(peak,++active);
     const ids=[];batches.push(ids);
     assert.equal(options.cacheExportClass,true);
+    assert.ok(options.classCache instanceof Map && options.exportClassCache instanceof Map);
+    assert.notEqual(options.classCache, options.exportClassCache);
+    caches.add(options.classCache);
+    caches.add(options.exportClassCache);
     try {await consume(async e=>{ids.push(e.id);return {id:e.id,diagram:{symbols:[]}};});}
     finally {active--;}
   };
-  const list=Array.from({length:160},(_,i)=>({...diagram,id:String(i)}));
+  const list=Array.from({length:181},(_,i)=>({...diagram,id:String(i)}));
   await reader.openNative(selection,async (_, {onReady,onBatch})=>{
     onReady({modelId:'0001000200000001',contextId:'context'});onBatch(list);return {complete:true};
   },loadNativeDetail,{error(){}});
   await reader.job;await reader.diagramJob;
   assert.equal(peak,20);
-  assert.ok(batches.length<40);
-  assert.ok(batches.every(batch=>batch.length<=8));
-  assert.equal(new Set(batches.flat()).size,160);
-  assert.equal((await cache.load(reader.selection)).details.length,160);
+  assert.equal(batches.length,20);
+  assert.equal(caches.size,2);
+  assert.equal(new Set(batches.flat()).size,list.length);
+  assert.equal((await cache.load(reader.selection)).details.length,list.length);
+});
+
+test('permanent setup failures stop the queue; repeated timeouts have a finite retry budget',async t=>{
+  const {reader}=await setup(t,{retryDelay:1});
+  const list=Array.from({length:50},(_,i)=>({...diagram,id:String(i)}));
+  for (const status of [403,503]) {
+    let calls=0;
+    reader.detailSession=async ()=>{
+      calls++;
+      throw new ModelReadError(status===403?'WINDOWS_ACCESS':'TCP_TIMEOUT','Unavailable',status);
+    };
+    await reader.openNative(selection,async (_, {onReady,onBatch})=>{
+      onReady({modelId:'0001000200000001',contextId:'context'});onBatch(list);return {complete:true};
+    },loadNativeDetail,{error(){}});
+    await reader.job;await reader.diagramJob;
+    assert.equal(calls,status===403?20:80);
+    assert.equal(reader.diagramDownloads.stopped,true);
+    assert.equal(reader.diagramDownloads.saved,0);
+    assert.match(reader.diagramDownloads.failed[0],/Unavailable/);
+  }
 });
 
 test('switching to a local copy aborts the ongoing download and does not start the next one', async t => {

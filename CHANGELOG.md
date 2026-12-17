@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## v1.7.0 - 17.12.2026
+
+- Drag the first vertical line in a sequence diagram to resize step descriptions and reposition the operations.
+- Use Ctrl+Tab and Ctrl+Shift+Tab to cycle through diagram tabs in the active pane.
+- Optimizations:
+  - Replaced PowerShell with a compiled Windows access helper for model reads. Concurrent requests share in-progress access checks and repository lookups.
+  - Downloads and exports reuse TCP connections, and class diagrams reuse class definitions within each download.
+  - Automatic retries now stop after repeated download failures. Saved items are preserved, and the Reader shows how to retry.
+
 ## v1.6.4 - 10.12.2026
 
 - Minor UX/UI improvements.

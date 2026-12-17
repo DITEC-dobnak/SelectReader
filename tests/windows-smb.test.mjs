@@ -18,6 +18,34 @@ test('Windows authentication uses the exact share identity, not a local-process 
   assert.equal(Object.hasOwn(result, 'password'), false);
 });
 
+test('twenty simultaneous reads share one Windows check per server but later reads verify again', async () => {
+  const calls = [];
+  const options = { platform: 'win32', runHelper: async server => {
+    calls.push(server);
+    return { ok: true, shareReadable: true, identity: `NETWORK\\${server}` };
+  } };
+  const reads = Array.from({ length: 20 }, (_, i) =>
+    authenticateWindowsShare(i % 2 ? 'TEST-server' : 'test-server', options));
+  const other = authenticateWindowsShare('other-server', options);
+  for (const result of await Promise.all(reads)) assert.equal(result.verifiedUserId, 'NETWORK\\test-server');
+  assert.equal((await other).verifiedUserId, 'NETWORK\\other-server');
+  assert.deepEqual(calls, ['test-server', 'other-server']);
+  await authenticateWindowsShare('test-server', options);
+  assert.equal(calls.length, 3);
+});
+
+test('a terminated Windows helper fails all waiting reads and allows a fresh check', async () => {
+  let calls = 0;
+  const verify = () => authenticateWindowsShare('test-server', { platform: 'win32', runHelper: async () => {
+    if (++calls === 1) throw new Error('terminated');
+    return { ok: true, shareReadable: true, identity: 'NETWORK\\verified-user' };
+  } });
+  await Promise.all([verify(), verify()].map(read => assert.rejects(read, { code: 'WINDOWS_RUNTIME' })));
+  assert.equal(calls, 1);
+  assert.equal((await verify()).verifiedUserId, 'NETWORK\\verified-user');
+  assert.equal(calls, 2);
+});
+
 test('unsupported platforms and invalid server paths never invoke the Windows helper', async () => {
   let calls = 0;
   const runHelper = async () => { calls++; throw new Error('Unexpected'); };
@@ -42,8 +70,9 @@ test('unexpected helper failures cannot expose captured identity or process outp
 });
 
 test('Windows helper requests no password, saved mapping, prompt, disconnection or vendor component', async () => {
-  const source = await readFile(new URL('../windows-smb.mjs', import.meta.url), 'utf8');
-  assert.match(source, /WNetAddConnection2\(ref resource,null,null,0\)/);
+  const source = await readFile(new URL('../WindowsShare.cs', import.meta.url), 'utf8');
+  assert.match(source, /WNetAddConnection2\(ref resource, null, null, 0\)/);
+  assert.doesNotMatch(await readFile(new URL('../windows-smb.mjs', import.meta.url), 'utf8'), /powershell|Add-Type/i);
   assert.doesNotMatch(source, /WNetCancelConnection|CONNECT_UPDATE_PROFILE|CONNECT_PROMPT|CONNECT_INTERACTIVE|ComObject|Cna36|SFC36|ExecutionPolicy/i);
 });
 

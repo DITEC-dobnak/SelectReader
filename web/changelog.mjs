@@ -9,9 +9,15 @@ export function parseChangelog(markdown) {
       release = {heading:heading[1].trim(),changes:[]};
       releases.push(release);
     } else if (release && line.trim()) {
-      if (/^\s+\S/.test(line) && release.changes.length)
-        release.changes[release.changes.length-1] += ` ${line.trim()}`;
-      else release.changes.push(line.replace(/^-\s+/,'').trim());
+      const changes = release.changes;
+      const last = changes.at(-1);
+      if (/^\s+-\s+/.test(line) && changes.length) {
+        if (typeof last === 'string') changes[changes.length-1] = {text:last, details:[]};
+        changes.at(-1).details.push(line.trim().replace(/^-\s+/,''));
+      } else if (/^\s+\S/.test(line) && changes.length) {
+        const items = last.details ?? changes;
+        items[items.length-1] += ` ${line.trim()}`;
+      } else changes.push(line.replace(/^-\s+/,'').trim());
     }
   }
   if (!releases.length) throw new Error('The changelog contains no version sections.');
@@ -26,7 +32,16 @@ export function renderChangelog(container, markdown) {
     const list = document.createElement('ul');
     for (const change of release.changes) {
       const item = document.createElement('li');
-      item.textContent = change;
+      item.textContent = change.text ?? change;
+      if (change.details) {
+        const details = document.createElement('ul');
+        for (const text of change.details) {
+          const detail = document.createElement('li');
+          detail.textContent = text;
+          details.append(detail);
+        }
+        item.append(details);
+      }
       list.append(item);
     }
     section.append(heading,list);

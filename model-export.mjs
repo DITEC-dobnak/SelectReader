@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, writeFile, rename, appendFile, stat, lstat, r
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { isTransientRead } from './direct-models.mjs';
+import { isPermanentReadError, isTransientRead } from './direct-models.mjs';
 import { loadNativeCatalog, withNativeDetails } from './native-content.mjs';
 import { planPages, renderPage, indexes, auxiliary, backlinks, safeName, displayedClasses, operationAnchors } from './export-markdown.mjs';
 
@@ -51,24 +51,25 @@ export async function exportModel(selection, base, {
   const dataFile=p=>path.join(snapshot,`${p.id}.json`);
   const notify=(phase,current,done,total)=>progress({phase,current,done,total,run});
   let saved = 0;
-  const readBatch = async (rows, phase, offset, total, consume) => {
-    let cursor = 0, retries = 0;
-    while (cursor < rows.length) {
+  const readQueue = async (takeNext, phase, total, consume) => {
+    let entry = takeNext(), done = 0, retries = 0;
+    while (entry) {
       check();
-      const report = () => notify(phase, rows[cursor].name + (retries ? ` · attempt ${retries+1}/11` : ''), phase==='read' ? saved : offset+cursor, total);
+      const report = () => notify(phase, entry.name + (retries ? ` · attempt ${retries+1}/11` : ''), phase==='read' ? saved : done, total);
       report();
       try {
         await session(selection,index.contextId,async read=>{
-          while (cursor < rows.length) {
+          while (entry) {
             check(); report();
-            await consume(rows[cursor], read);
-            cursor++; retries = 0;
+            await consume(entry, read);
+            done++; retries = 0;
+            entry = takeNext();
           }
         },options);
       } catch (error) {
         check();
-        if (!isTransientRead(error.code) || cursor === rows.length || retries >= 10) {
-          if (rows[cursor]) error.exportItem = rows[cursor].name;
+        if (!isTransientRead(error.code) || !entry || retries >= 10) {
+          if (entry) error.exportItem = entry.name;
           throw error;
         }
         retries++; report();
@@ -95,18 +96,12 @@ export async function exportModel(selection, base, {
     const detail=cachedDiagram?.(p,index.contextId);
     if(detail) await saveDetail(p,detail); else missing.push(p);
   }
-  let next=0;
-  const batchSize=Math.max(1,Math.min(8,Math.ceil(missing.length/concurrency)));
+  const diagrams = missing.values();
   const worker=async()=>{
     try {
-      while(next<missing.length) {
-        check();
-        const batch=missing.slice(next,next+batchSize);
-        next+=batchSize;
-        await readBatch(batch,'read',0,pages.length,async (p,read)=>{
-          await saveDetail(p,cachedDiagram?.(p,index.contextId) ?? await read(p));
-        });
-      }
+      await readQueue(()=>diagrams.next().value,'read',pages.length,async (p,read)=>{
+        await saveDetail(p,cachedDiagram?.(p,index.contextId) ?? await read(p));
+      });
     } catch (error) { stop.abort(error); throw error; }
   };
   await Promise.allSettled(Array.from({length:Math.min(concurrency,missing.length)},worker));
@@ -125,9 +120,8 @@ export async function exportModel(selection, base, {
     }
   }
   const pending=[...messages.values()].filter(e=>!operations.has(e.id));
-  for(let i=0;i<pending.length;i+=16) {
-    check();
-    await readBatch(pending.slice(i,i+16),'references',i,pending.length,async (e,read)=>{
+  const references = pending.values();
+  await readQueue(()=>references.next().value,'references',pending.length,async (e,read)=>{
         if(operations.has(e.id))return;
         const d=await read(e);
         if(e.nativeClass==='_Ent2_Event') events.set(e.id,{name:e.name,description:d.attributes.Description});
@@ -138,8 +132,7 @@ export async function exportModel(selection, base, {
           others.set(owner.id,c);
           for(const op of c.operations)operations.set(op.id,{file:'Other classes.md'});
         } else throw new Error(`Unsupported message target: ${e.type}`);
-    });
-  }
+  });
   for(const [id,fragment] of operationAnchors(others.values()))operations.get(id).fragment=fragment;
   const names=[...byName.keys()].filter(n=>n.length>=12).sort((a,b)=>b.length-a.length);
   const mentions=names.length?new RegExp(names.map(s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|'),'g'):null;
@@ -195,6 +188,7 @@ export class ExportJob {
       signal:controller.signal,resume:this.state.run,cachedDiagram,progress:p=>Object.assign(this.state,p)});
     this.finished=attempt().catch(async error=>{
       controller.signal.throwIfAborted();
+      if (isPermanentReadError(error)) throw error;
       Object.assign(this.state,{phase:'retry',current:error.exportItem ?? this.state.current,error:error.message});
       await this.wait(10000,undefined,{signal:controller.signal});
       controller.signal.throwIfAborted();

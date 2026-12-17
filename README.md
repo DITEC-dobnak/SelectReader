@@ -9,11 +9,19 @@ Z [najnovšieho vydania](https://github.com/DITEC-dobnak/SelectReader/releases/l
 - **Inštalátor:** spusti `SelectReader-Setup-…-win-x64.exe` a postupuj podľa pokynov. Po inštalácii otvor **Select Reader** z ponuky Štart.
 - **Prenosná verzia:** rozbaľ celý ZIP do priečinka, do ktorého máš právo zapisovať, a spusti `SelectReader.exe`.
 
+## Prerušené sťahovanie
+
+Pri dočasnej chybe Reader automaticky zopakuje sťahovanie chýbajúcich diagramov a odkazov najviac trikrát. Pri zamietnutí prístupu nečaká na ďalší pokus. Podrobnosti zobrazíš podržaním kurzora nad počtom uložených položiek. Po odstránení príčiny otvor rozpracovanú kópiu v **Local copies**. Už uložené položky zostanú zachované. Ak chýbajú typy v katalógu, klikni na **Load missing types**.
+
 ## Vyhľadávanie v diagramoch
 
 Pravý panel s detailmi má vlastné miesto vedľa diagramu. Pri zmene šírky alebo zbalení panela sa šírka plátna automaticky prispôsobí.
 
 V sekvenčných diagramoch sa okrem krokov zobrazujú aj samostatné poznámky (Notes). Ich text nájdeš aj cez **Inside diagrams**.
+Šírku popisov krokov zmeníš potiahnutím prvej zvislej čiary medzi krokmi a operáciami. Po pustení myši sa text zalomí podľa novej šírky. Šírka sa zachová pri prepínaní kariet, kým kartu nezavrieš.
+
+V aktívnom paneli prejdi na ďalšiu kartu diagramu pomocou **Ctrl + Tab**, na predchádzajúcu pomocou **Ctrl + Shift + Tab**.
+
 Kliknutím na krok zobrazíš jemnú prerušovanú čiaru ku každej jeho správe alebo odkazu vpravo. Kliknutím na správu či odkaz zobrazíš iba jeho spojenie s krokom. Kliknutie na pozadie alebo Escape spojenie skryje.
 Riadky „inak“, koniec podmienky a koniec sekcie nemajú vlastné číslo. Kroky vo vetve „inak“ pokračujú v číslovaní predchádzajúcej vetvy.
 

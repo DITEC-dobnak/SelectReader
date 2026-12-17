@@ -132,12 +132,14 @@ test('handles arbitrarily split TCP frames with no SDK, subprocesses or native l
       }
     });
   });
-  const result = await listDatastores('127.0.0.1', { port });
+  const [result] = await Promise.all(Array.from({length:20}, () => listDatastores('127.0.0.1', { port })));
   assert.deepEqual(operations, [0x93, 0xfe]);
   assert.ok(requestNumbers[0] > 0 && requestNumbers[1] > requestNumbers[0]);
   assert.equal(result.repositories[0].name, 'Independent');
   assert.equal(result.transport, 'direct-tcp');
   assert.equal(result.modelReadingSupported, false);
+  await listDatastores('127.0.0.1', { port });
+  assert.deepEqual(operations, [0x93, 0xfe, 0x93, 0xfe]);
 });
 
 test('EOF, timeouts and non-Enabler endpoints are explicit errors, not empty success', async t => {

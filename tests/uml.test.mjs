@@ -1570,6 +1570,37 @@ test('sequence layout reserves separate space for deep numbering and long descri
     assert.ok(wide.descriptionX+wide.rows[0].indent+line.length*6.4<wide.participants[0].x);
 });
 
+test('resizing the sequence divider reflows steps and moves lifelines, boundaries and messages together', t => {
+  const source={kind:'sequence',participants:[{id:'a',x:100,systemBoundary:true},{id:'b',x:800,name:'B'}],
+    boundaries:[400], rows:[
+      {id:'s',kind:'note',stepId:'s',depth:10,text:'x'.repeat(80)},
+      {id:'m',kind:'message',stepId:'s',source:'a',destination:'b',label:'Call'},
+      {id:'n',kind:'note',text:'Next'}
+    ]};
+  const svg=mockSvg(t);
+  const {layout,stepGuides}=renderUml(svg,source,null,{stepWidth:-100,detailedSteps:true});
+  const wider=sequenceLayout(source,{stepWidth:800,detailedSteps:true});
+  const divider=svg.children.find(node=>node.attrs.class==='sequence-divider');
+  assert.equal(divider.attrs.x1,layout.participants[0].x);
+  const separators=svg.children.filter(node=>node.attrs.class==='sequence-step-separator');
+  assert.equal(separators.length,1);
+  const separator=separators[0].attrs;
+  const lines=svg.children.find(node=>node.dataset.symbolId==='s').children.filter(node=>node.tag==='text');
+  assert.equal(lines.at(-1).attrs.y-lines.at(-2).attrs.y,16);
+  assert.equal(separator.y1-lines.at(-1).attrs.y,7);
+  assert.equal(layout.rows[2].y-separator.y1,14);
+  assert.ok(separator.y1<layout.rows[2].y && separator.x2<divider.attrs.x1);
+  assert.equal(layout.rows[0].lines.join(''),source.rows[0].text);
+  assert.ok(layout.rows[2].y>wider.rows[2].y);
+  assert.equal(layout.rows[0].y,layout.rows[1].y);
+  const delta=wider.descriptionWidth-layout.descriptionWidth;
+  assert.equal(wider.participants[1].x-layout.participants[1].x,delta);
+  assert.equal(wider.boundaries[0]-layout.boundaries[0],delta);
+  const message=svg.children.find(node=>node.dataset.symbolId==='m');
+  assert.equal(stepGuides.get(message)[0].attrs.x2,divider.attrs.x1);
+  assert.equal(message.children[0].attrs.x2,layout.participants[1].x);
+});
+
 test('long sequence descriptions can be expanded without dropping stored text or message order', () => {
   const source = { participants: [{ id: 'a', name: 'A' }], rows: [
     { kind: 'note', text: 'Complete model description '.repeat(60) },

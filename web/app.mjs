@@ -304,7 +304,7 @@ function createPane(number) {
       const {detail}=result;
       if (seq!==version) return false;
       if (!detail.diagram) throw new Error('No diagram is available for this item.');
-      view.render({...detail.diagram,relations:detail.relations});
+      view.render({...detail.diagram,relations:detail.relations,stepWidth:tab.stepWidth});
       restoreDiagramInspector(tab,result,stage);
       updateDiagramSearch(view,search,matches);
       if (tab.box) {view.box=[...tab.box];view.update();}
@@ -949,15 +949,18 @@ function renderState() {
   const complete = downloads?.total && state.catalogComplete && downloads.saved === downloads.total && !downloads.failed.length;
   const pendingDiagrams = downloads?.total > 0 && (downloads.saved < downloads.total || downloads.failed.length > 0);
   const hint = $('download-guidance');
-  hint.hidden = !(indexing || pendingDiagrams);
-  if (!hint.hidden) setText('download-guidance', indexing || !state.catalogComplete
+  hint.hidden = !(indexing || pendingDiagrams || status.retriesStopped);
+  if (!hint.hidden) setText('download-guidance', downloads?.stopped
+    ? 'Download incomplete. Hover over the saved count for details. Reopen the model to retry missing items.'
+    : status.retriesStopped ? status.error
+    : indexing || !state.catalogComplete
     ? 'Please wait for the catalog to load. The data is not yet complete.'
     : 'You can keep working. For comparison, wait until the catalog, diagrams and references are saved.');
   $('diagram-downloads').hidden = !downloads?.total;
   if (downloads?.total) {
     const references = !!state.diagramDownloads?.references;
     setText('diagram-downloads', complete ? (references ? 'Complete catalog, diagrams and references' : 'Complete catalog and diagrams') :
-      `${references ? 'References' : 'Diagrams'} saved: ${downloads.saved} / ${downloads.total}${downloads.failed.length ? ` · Retrying: ${downloads.failed.length}` : ''}`);
+      `${references ? 'References' : 'Diagrams'} saved: ${downloads.saved} / ${downloads.total}${downloads.failed.length ? ` · ${downloads.stopped ? 'Failed' : 'Errors'}: ${downloads.failed.length}` : ''}`);
     $('diagram-downloads').title = downloads.failed.join('\n');
   }
   $('retry-index').hidden = !selection || (state.offline && !!selection.copyId) || ['connecting','loading'].includes(status.phase);
@@ -1583,7 +1586,7 @@ async function openDetail(id, entry = null, linked = false, refresh = false, rel
       heading.tabIndex = 0;
       heading.setAttribute('role','button');
       heading.title = 'Show diagram details';
-      diagram.render({...detail.diagram,relations:detail.relations});
+      diagram.render({...detail.diagram,relations:detail.relations,stepWidth:tab?.stepWidth});
       if (tab?.box) { diagram.box = [...tab.box]; diagram.update(); }
       $('diagram-search').value = tab?.query ?? '';
       $('diagram-search').dispatchEvent(new Event('input'));
@@ -2703,6 +2706,12 @@ function setupDiagramSearch(view, input, matches) {
       }
     }
   });
+  view.container.addEventListener('sequenceresize', () => {
+    const controller = paneControllers.get(pane);
+    const tab = controller.tabs.get(controller.activeId);
+    if (tab) tab.stepWidth = view.sequence.descriptionWidth;
+    if (input.value) updateDiagramSearch(view,input,matches);
+  });
   for (const { checkbox, key } of toggles)
     checkbox.addEventListener('change', () => {
       if (view.data?.uml?.kind !== 'class') return;
@@ -2786,6 +2795,20 @@ function setupDiagramHelp() {
 setupDiagramHelp();
 setupDiagramSearch(diagram,$('diagram-search'),$('diagram-matches'));
 document.addEventListener('keydown', event => {
+  if (event.key === 'Tab' && event.ctrlKey) {
+    if (event.altKey || event.metaKey || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+    const panes = [...paneControllers.keys()].filter(root => root.querySelector('.window-tabs').getClientRects().length);
+    const pane = panes.find(root => root.contains(document.activeElement)) ??
+      panes.find(root => root.matches(':hover')) ?? panes[0];
+    const tabs = [...(pane?.querySelectorAll('.window-tabs [role=tab]') ?? [])];
+    if (!tabs.length) return;
+    event.preventDefault();
+    closeContextMenu(false);
+    const current = tabs.findIndex(tab => tab.getAttribute('aria-selected') === 'true');
+    const next = event.shiftKey ? (Math.max(0,current)+tabs.length-1)%tabs.length : (current+1)%tabs.length;
+    tabs[next].click();
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.defaultPrevented &&
       event.key.toLowerCase() === 'f' && !document.querySelector('dialog[open]')) {
     const panes = [...document.querySelectorAll('.window-pane')]

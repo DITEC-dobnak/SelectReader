@@ -318,7 +318,7 @@ export async function loadNativeDetail(selection, entry, context, options = {}) 
   });
 }
 
-export async function withNativeDetails(selection, context, action, { exportMode = false, cacheExportClass = false, classCache, ...options } = {}) {
+export async function withNativeDetails(selection, context, action, { exportMode = false, cacheExportClass = false, classCache, exportClassCache, ...options } = {}) {
   return withDatastore(selection.server, selection.repository, async ({ exchange, identity, decodeText }) => {
     const resolved = await modelContext(exchange, identity, selection, decodeText);
     // A snapshot pins the model ID, but has no live session context to compare.
@@ -407,7 +407,15 @@ export async function withNativeDetails(selection, context, action, { exportMode
       semanticObjects.set(key, result);
       return result;
     };
+    let reads = 0;
     return action(async entry => {
+    // Keep the TCP session, but release the previous batch's object data.
+    if (reads++ % 8 === 0) {
+      objects.clear();
+      valuesByObject.clear();
+      orderedCache.clear();
+      semanticObjects.clear();
+    }
     const start = performance.now();
     if (exportMode && entry.nativeClass === '_Ent2_Class') {
       const result = await classDiagramData([{ id: entry.id, target: entry, nativeClass: '_Ent2_CDClass', fields: {} }], readSemantic, orderedItems, classCache, exportMode);
@@ -464,7 +472,7 @@ export async function withNativeDetails(selection, context, action, { exportMode
       diagram = { symbols:stateData?.symbols ?? symbols, ...(uml ? { uml, schemaVersion: 3 } : {}),
         ...(stateData ? {schemaVersion:1} : {}), ...(tableData ? { tableData } : {}) };
       if (cacheExportClass && entry.nativeClass === '_Ent2_ClassDiagram')
-        diagram.exportUml = await classDiagramData(symbols, readSemantic, orderedItems, undefined, true);
+        diagram.exportUml = await classDiagramData(symbols, readSemantic, orderedItems, exportClassCache, true);
       if (!exportMode) {
         try {
           diagram.history = await readDiagramHistory(exchange, identity, entry, contextId, decodeText);

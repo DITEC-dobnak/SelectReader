@@ -49,6 +49,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .diagram svg { background: #141d29; }
   .diagram svg text { fill: var(--ink); }
   .diagram svg [stroke]:not([stroke=none]) { stroke: #9aaec3; }
+  .diagram svg .sequence-step-separator { stroke: var(--ink); stroke-opacity: .18; }
   .diagram svg :is([fill=white],.shape) { fill: #263547; }
   .diagram svg [fill="#111"] { fill: #c4d2e3; }
   .diagram svg [fill="#f2f7fa"] { fill: #1d2b39; }
@@ -514,6 +515,9 @@ body:is(:has(#detail:not([hidden]) #diagram-panel:not([hidden])),:has(#diagram-p
 .diagram .association-hit { stroke: transparent; stroke-width: 9; vector-effect: non-scaling-stroke; pointer-events: stroke; }
 .diagram svg .connection-hit { fill: none; stroke: transparent; stroke-width: 9; vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: pointer; }
 .diagram svg .uml-sequence-note { pointer-events: bounding-box; }
+.diagram svg .sequence-divider { stroke: transparent; stroke-width: 12; vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: col-resize; touch-action: none; }
+.diagram svg .sequence-divider:is(:hover,.resizing) { stroke: var(--accent); stroke-opacity: .45; }
+.diagram svg .sequence-step-separator { pointer-events: none; stroke: #000; stroke-opacity: .12; stroke-width: 1; stroke-dasharray: 3 5; vector-effect: non-scaling-stroke; }
 .diagram svg .sequence-branch-guide { display: none; pointer-events: none; stroke: var(--accent); stroke-width: 3; }
 .diagram svg .sequence-step-guide { display: none; pointer-events: none; stroke: var(--accent); stroke-width: 1; stroke-dasharray: 4 4; opacity: .65; vector-effect: non-scaling-stroke; }
 .diagram svg .sequence-step-guide.traced { display: inline; }

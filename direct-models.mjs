@@ -12,6 +12,9 @@ const LIST = 0x37;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 export const isTransientRead = code => ['TCP_TIMEOUT','ECONNRESET','ETIMEDOUT','EPIPE'].includes(code);
+export const isPermanentReadError = error =>
+  [400, 401, 403, 404, 409, 413, 422, 501].includes(error.status) ||
+  ['MODEL_SCHEMA_CHANGED', 'MODEL_SIZE', 'MODEL_DUPLICATE_OBJECT', 'ENOSPC', 'EACCES', 'EPERM'].includes(error.code);
 
 export class ModelReadError extends Error {
   constructor(code, message, status = 502, serverCode) {

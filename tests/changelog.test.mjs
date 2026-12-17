@@ -10,6 +10,14 @@ test('changelog preserves newest-first release history and joins wrapped descrip
   ]);
 });
 
+test('changelog groups nested bullets and keeps wrapped details under their parent', () => {
+  const [release]=parseChangelog('## Unreleased\n- Optimizations:\n  - Faster reads\n    and exports\n  - Fewer retries\n- New shortcut');
+  assert.deepEqual(release.changes,[
+    {text:'Optimizations:',details:['Faster reads and exports','Fewer retries']},
+    'New shortcut',
+  ]);
+});
+
 test('changelog rejects missing version sections and invalid content explicitly', () => {
   assert.throws(()=>parseChangelog('# Changelog\nNo entries'),/no version sections/);
   assert.throws(()=>parseChangelog(null),/Invalid changelog content/);

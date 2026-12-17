@@ -13,7 +13,7 @@ import { compareCopies } from './model-compare.mjs';
 import { listDatastores } from './direct-broker.mjs';
 import { AuthenticationError, prepareAuthentication, verifyCredentials, publicAuthenticationError } from './native-auth.mjs';
 import { authenticateWindowsShare, WindowsShareError } from './windows-smb.mjs';
-import { listModels, ModelReadError, isTransientRead } from './direct-models.mjs';
+import { listModels, ModelReadError, isTransientRead, isPermanentReadError } from './direct-models.mjs';
 import { loadNativeCatalog, loadNativeDetail, withNativeDetails } from './native-content.mjs';
 import { ExportJob, maxConcurrentReads } from './model-export.mjs';
 import { chooseExportFolder, openExportFolder } from './export-folder.mjs';
@@ -21,6 +21,7 @@ import { diagnosticLog } from './diagnostic-log.mjs';
 import { sequenceOwners, sequenceProbes } from './web/relationships.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+const maxAutomaticRetries = 3;
 
 export function dataDirectory({
   appRoot = root, installed = existsSync(path.join(appRoot, 'SelectReader.install.ini')),
@@ -125,7 +126,7 @@ export class Reader {
     this.retryCatalog = null;
     this.diagramJob = this.downloadDiagrams(this.controller.signal, logger);
   }
-  async openNative(selection, catalogLoader, detailLoader, logger, missingOnly = false, newCopy = false) {
+  async openNative(selection, catalogLoader, detailLoader, logger, missingOnly = false, newCopy = false, retryCount = 0) {
     if (newCopy) selection = { ...selection, copyId: randomUUID() };
     if (!newCopy && selection.copyId && !selection.localName) {
       if (this.offline || !this.selection || identity(selection) !== identity(this.selection))
@@ -235,7 +236,7 @@ export class Reader {
       };
       logger.info?.({event:result.complete ? 'catalog-ready' : 'catalog-partial'});
       if (result.complete) this.diagramJob = this.downloadDiagrams(controller.signal, logger);
-      if (this.retryCatalog) this.scheduleRetry(catalogLoader, detailLoader, logger);
+      if (this.retryCatalog) this.scheduleRetry(catalogLoader, detailLoader, logger, retryCount);
     }).catch(error => {
       const safe = error instanceof ModelReadError ? error :
         new ModelReadError('MODEL_READ', 'Direct model reading or saving its copy failed. The loaded portion is not marked as a complete model.');
@@ -243,9 +244,9 @@ export class Reader {
       if (generation !== this.generation || controller.signal.aborted) return;
       if (retry && !persisting && (isTransientRead(safe.code) || ['MODEL_CONNECTION','MODEL_TIMEOUTS','MODEL_TIME_LIMIT'].includes(safe.code))) {
         this.retryCatalog = retry;
-        this.status = { phase: 'partial', current: '', error: `${safe.message} Automatic loading of the remaining data will be retried.` };
+        this.status = { phase: 'partial', current: '', error: safe.message };
         logger.error({ event: 'native-model-content', code: safe.code, ...(safe.serverCode ? { serverCode: safe.serverCode } : {}) });
-        this.scheduleRetry(catalogLoader, detailLoader, logger);
+        this.scheduleRetry(catalogLoader, detailLoader, logger, retryCount);
         return;
       }
       this.status = { phase: 'error', current: this.status.current, error: safe.message };
@@ -257,13 +258,18 @@ export class Reader {
     clearTimeout(this.retryTimer);
     this.retryTimer = null;
   }
-  scheduleRetry(catalogLoader, detailLoader, logger) {
+  scheduleRetry(catalogLoader, detailLoader, logger, retryCount) {
     this.cancelRetry();
+    if (retryCount >= maxAutomaticRetries) {
+      this.status.retriesStopped = true;
+      this.status.error += ' Automatic retries stopped. Use Load missing types to try again.';
+      return;
+    }
     const generation = this.generation;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       if (generation !== this.generation || !this.retryCatalog || this.offline) return;
-      this.openNative(this.selection, catalogLoader, detailLoader, logger, true).catch(error => {
+      this.openNative(this.selection, catalogLoader, detailLoader, logger, true, false, retryCount + 1).catch(error => {
         if (generation === this.generation)
           logger.error({ event: 'native-model-retry', code: error.code ?? 'MODEL_READ' });
       });
@@ -277,7 +283,7 @@ export class Reader {
   async downloadDiagrams(signal, logger) {
     const diagrams = [...this.entries.values()].filter(entry => isDiagram(entry.type));
     await this.downloadDetails(diagrams, signal, logger, this, 'diagramDownloads');
-    if (signal.aborted) return;
+    if (signal.aborted || this.diagramDownloads.stopped) return;
 
     const owners = new Map(), probes = new Map();
     for (const entry of diagrams) {
@@ -289,7 +295,7 @@ export class Reader {
     }
     if (!owners.size) return;
     await this.downloadDetails([...owners.values()], signal, logger, this.diagramDownloads, 'references');
-    if (signal.aborted) return;
+    if (signal.aborted || this.diagramDownloads.references.stopped) return;
     for (const id of owners.keys())
       for (const probe of sequenceProbes(this.details.get(id).relations ?? [])) probes.set(probe.id, probe);
     if (probes.size) await this.downloadDetails([...probes.values()], signal, logger, this.diagramDownloads, 'references');
@@ -301,42 +307,52 @@ export class Reader {
     const progress = state[key] = {
       total, saved: total - queue.length, get failed() { return [...errors.values()]; },
     };
-    let next = 0, attempt = 1, remaining = [];
-    const worker = async (batchSize) => {
-      while (!signal.aborted && next < queue.length) {
+    const options = {signal, timeoutMs:60000, cacheExportClass:true, classCache:new Map(), exportClassCache:new Map()};
+    let next = 0, attempt = 1, remaining = [], connectionFailed = false;
+    const worker = async () => {
+      while (!signal.aborted && !connectionFailed && next < queue.length) {
         let entry = queue[next++];
+        let connected = false;
         const consume = async read => {
-          for (let n=1; !signal.aborted; n++) {
+          connected = true;
+          while (!signal.aborted) {
             await this.detail(entry.id, false, read);
             progress.saved++;
             errors.delete(entry.id);
-            if (!read || n===batchSize || next===queue.length) break;
+            if (!read || connectionFailed || next===queue.length) break;
             entry=queue[next++];
           }
         };
         try {
           if (this.detailLoader === loadNativeDetail && (!this.offline || (this.selection?.modelId && entry.nativeId && entry.nativeClass))
               && !this.hasUsableDetail(entry.id) && !this.pendingDetails.has(entry.id)) {
-            await this.detailSession(this.selection,this.nativeContext,consume,{signal,timeoutMs:60000,cacheExportClass:true});
+            await this.detailSession(this.selection,this.nativeContext,consume,options);
           } else await consume();
         } catch (error) {
           if (signal.aborted) return;
-          remaining.push(entry);
+          const retry = attempt <= maxAutomaticRetries && !isPermanentReadError(error);
+          if (!connected) connectionFailed = true;
+          if (retry) remaining.push(entry);
           errors.set(entry.id, `${entry.name} · #${attempt}: ${error.message}`);
-          logger.error({event:key === 'references' ? 'reference-download-requeued' : 'diagram-download-requeued',code:error.code ?? 'MODEL_READ',attempt,
+          logger.error({event:`${key === 'references' ? 'reference' : 'diagram'}-download-${retry ? 'requeued' : 'failed'}`,code:error.code ?? 'MODEL_READ',attempt,
             status:error.status,serverCode:error.serverCode,source:error.stack?.match(/[/\\]([\w-]+\.mjs:\d+:\d+)\)?(?:\n|$)/)?.[1]});
         }
       }
     };
     while (!signal.aborted && queue.length) {
-      const batchSize=Math.min(8,Math.ceil(queue.length/maxConcurrentReads));
-      await Promise.all(Array.from({length:Math.min(maxConcurrentReads, queue.length)}, ()=>worker(batchSize)));
-      if (!remaining.length || signal.aborted) break;
+      await Promise.all(Array.from({length:Math.min(maxConcurrentReads, queue.length)}, worker));
+      if (signal.aborted) return;
+      if (!remaining.length) break;
+      if (connectionFailed) {
+        remaining = remaining.concat(queue.slice(next));
+        connectionFailed = false;
+      }
       queue=remaining; remaining=[]; next=0;
       try { await delay(Math.min(60000,this.retryDelay * 2 ** Math.min(attempt-1,12)),undefined,{signal}); }
       catch(error) { if(signal.aborted)return; throw error; }
       attempt++;
     }
+    if (errors.size) progress.stopped = true;
   }
   hasUsableDetail(id) {
     const detail = this.details.get(id);

@@ -7,6 +7,29 @@ import { Cache, identity, normalize, search, validateId, validateSelection } fro
 import { Diagram, geometry, numbers } from '../web/diagram.mjs';
 import { runInNewContext } from 'node:vm';
 
+test('Ctrl+Tab cycles visible tabs in the focused pane and Shift reverses across the first tab', async () => {
+  const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
+  let keydown, selected = 'last', dialog = null;
+  const document = {addEventListener:(_,fn)=>{keydown=fn;},querySelector:()=>dialog};
+  const pane = (focused,ids) => ({
+    contains:()=>focused, matches:()=>!focused, querySelector:()=>({getClientRects:()=>[{}]}),
+    querySelectorAll:()=>ids.map(id=>({getAttribute:()=>String(id===selected),click:()=>{selected=id;}})),
+  });
+  const paneControllers = new Map([[pane(false,['other'])],[pane(true,['pinned','second','last'])]]);
+  runInNewContext(source.slice(source.lastIndexOf("document.addEventListener('keydown', event => {"),source.lastIndexOf('\npoll();')),
+    {document,paneControllers,closeContextMenu(){}});
+  const press = shiftKey => keydown({key:'Tab',ctrlKey:true,shiftKey,preventDefault(){}});
+  press(false);
+  assert.equal(selected,'pinned');
+  press(true);
+  assert.equal(selected,'last');
+  press(true);
+  assert.equal(selected,'second');
+  dialog = {};
+  keydown({key:'Tab',ctrlKey:true,preventDefault:assert.fail});
+  assert.equal(selected,'second');
+});
+
 test('window title follows model changes after the native window is registered', async () => {
   const source = await readFile(new URL('../web/app.mjs', import.meta.url), 'utf8');
   const doc = {title:'Select Reader [registration]'}, state = {};
@@ -108,7 +131,10 @@ test('download guidance remains visible after indexing until diagrams and refere
   update();
   assert.equal($('download-guidance').hidden,false);
   assert.equal($('download-guidance').textContent,guidance);
-  Object.assign(state.diagramDownloads.references,{saved:2,failed:[]});
+  state.diagramDownloads.references.stopped=true;
+  update();
+  assert.match($('download-guidance').textContent,/Reopen the model/);
+  Object.assign(state.diagramDownloads.references,{saved:2,failed:[],stopped:false});
   update();
   assert.equal($('download-guidance').hidden,true);
 });

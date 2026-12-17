@@ -1,4 +1,4 @@
-import { descriptionText, renderUml } from './uml.mjs';
+import { descriptionText, renderUml, sequenceLayout, sequenceWidth } from './uml.mjs';
 
 const NS = 'http://www.w3.org/2000/svg';
 const normalized = text => String(text ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -723,7 +723,7 @@ export class Diagram {
       container.focus({preventScroll:true});
       document.getSelection().removeAllRanges();
       drag = { x: event.clientX, y: event.clientY, box: [...this.box], id: event.pointerId,
-        pan: !event.shiftKey };
+        pan: !event.shiftKey, divider: !event.shiftKey && event.target.closest('.sequence-divider') };
       event.target.setPointerCapture(event.pointerId);
     });
     this.svg.addEventListener('pointermove', event => {
@@ -733,6 +733,13 @@ export class Diagram {
       const x = event.clientX - drag.x, y = event.clientY - drag.y;
       if (!panned && Math.abs(x) + Math.abs(y) <= 5) return;
       panned = true;
+      if (drag.divider) {
+        const start = this.sequence.descriptionWidth;
+        drag.width = sequenceWidth(start + x * scale);
+        drag.divider.setAttribute('transform', `translate(${drag.width-start} 0)`);
+        drag.divider.classList.add('resizing');
+        return;
+      }
       if (!drag.pan) {
         const left = Math.min(drag.x,event.clientX), top = Math.min(drag.y,event.clientY);
         const right = Math.max(drag.x,event.clientX), bottom = Math.max(drag.y,event.clientY);
@@ -754,9 +761,15 @@ export class Diagram {
     });
     const endDrag = event => {
       if (event.pointerId !== drag?.id) return;
+      const {divider, width, y} = drag;
       drag.frame?.remove();
       drag = null;
       this.svg.classList.remove('panning');
+      if (divider) {
+        divider.removeAttribute('transform');
+        divider.classList.remove('resizing');
+        if (event.type === 'pointerup' && width && this.svg.contains(divider)) this.resizeSteps(width,y);
+      }
     };
     this.svg.addEventListener('lostpointercapture', endDrag);
     this.svg.addEventListener('pointerup', endDrag);
@@ -813,7 +826,22 @@ export class Diagram {
     }
     this.selectedLabels = labels;
   }
+  resizeSteps(stepWidth, clientY) {
+    if (stepWidth === this.sequence.descriptionWidth) return;
+    const box = [...this.box], rect = this.svg.getBoundingClientRect();
+    const y = box[1] + (clientY-rect.top) * Math.max(box[2]/rect.width,box[3]/rect.height);
+    const anchor = this.sequence.rows.findLastIndex(row => row.y <= y);
+    const layout = sequenceLayout(this.data.uml,{detailedSteps:true,symbols:this.data.symbols,stepWidth});
+    if (anchor >= 0) box[1] += layout.rows[anchor].y - this.sequence.rows[anchor].y;
+    const traced = this.tracedEdge?.dataset.symbolId;
+    this.render(this.data,layout);
+    if (traced) this.traceAssociation(this.svg.querySelector(`[data-symbol-id="${CSS.escape(traced)}"]`));
+    this.container.dispatchEvent(new Event('sequenceresize'));
+    this.box = box;
+    this.update();
+  }
   render(data, sequenceLayout, comparison=false) {
+    this.sequence=null;
     this.sequenceChunks=null;
     this.stepGuides=null;
     clearTimeout(this.pendingTextClick);
@@ -831,10 +859,11 @@ export class Diagram {
     const state = !data.uml && data.symbols.some(symbol=>symbol.nativeClass?.startsWith('_Ent2_SD'));
     this.svg.classList.toggle('select-state',state);
     if (data.uml) {
-      const rendered = renderUml(this.svg, data.uml, this.onOpen, { detailedSteps: true, sequenceLayout, comparison, symbols: data.symbols,
+      const rendered = renderUml(this.svg, data.uml, this.onOpen, { detailedSteps: true, sequenceLayout, comparison, symbols: data.symbols, stepWidth:data.stepWidth,
         showAssociatedAttributes: this.showAssociatedAttributes, showOperations: this.showOperations });
       let [left, top, docWidth, docHeight] = rendered.box;
       if (data.uml.kind === 'sequence') {
+        this.sequence=rendered.layout;
         let right = left + docWidth, bottom = top + docHeight;
         for (const symbol of data.symbols ?? []) {
           if (symbol.nativeClass !== '_Ent2_Note') continue;

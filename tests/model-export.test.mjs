@@ -50,6 +50,19 @@ test('job automatically resumes the same checkpoint once and remains stoppable d
   }
 });
 
+test('denied Windows access does not trigger an automatic export restart',async ()=>{
+  let calls=0;
+  const job=new ExportJob('base',async()=>{
+    calls++;
+    throw Object.assign(new Error('Denied'),{status:403});
+  },async()=>{});
+  job.start({selection});
+  await job.finished;
+  assert.equal(calls,1);
+  assert.equal(job.state.phase,'failed');
+  assert.equal(job.state.error,'Denied');
+});
+
 test('export clock excludes pauses, survives resume and resets for a new job',async t=>{
   t.mock.timers.enable({apis:['Date'],now:10000});
   let finish;
@@ -170,15 +183,17 @@ test('default export reads with up to twenty concurrent sessions',async t=>{
   const base=await mkdtemp(path.join(tmpdir(),'reader-export-workers-'));
   t.after(()=>rm(base,{recursive:true}));
   const pages=Array.from({length:161},(_,i)=>({id:`d${i}`,name:`Page ${i}`,type:'State Diagram'}));
-  let active=0,peak=0;
+  let active=0,peak=0,sessions=0;
   const result=await exportModel(selection,base,{
     catalog:async()=>({complete:true,entries:pages,modelId:selection.modelId,contextId:'context'}),
     session:async(_s,_ctx,fn)=>{
+      sessions++;
       peak=Math.max(peak,++active);
       try { await fn(async e=>detail(e)); } finally { active--; }
     }
   });
   assert.equal(peak,20);
+  assert.equal(sessions,20);
   assert.equal(result.count,pages.length);
   await assert.rejects(exportModel(selection,base,{concurrency:21}),RangeError);
 });

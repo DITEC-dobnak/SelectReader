@@ -370,7 +370,21 @@ export async function withBroker(server, options = {}, action) {
   });
 }
 
+const pendingCatalogs = new Map();
+
 export async function listDatastores(server, options = {}) {
+  // Custom timeouts, cancellation and TLS options belong to the individual caller.
+  if (Object.keys(options).some(key => key !== 'port')) return loadDatastores(server, options);
+  const port = options.port ?? 9700;
+  validateEndpoint(server, port);
+  const key = `${server}:${port}`;
+  if (!pendingCatalogs.has(key)) {
+    pendingCatalogs.set(key, loadDatastores(server, { port }).finally(() => pendingCatalogs.delete(key)));
+  }
+  return pendingCatalogs.get(key);
+}
+
+async function loadDatastores(server, options) {
   const start = performance.now();
   return withBroker(server, options, async ({ exchange, protocol }) => {
     const repositories = await readCatalog(exchange, server);

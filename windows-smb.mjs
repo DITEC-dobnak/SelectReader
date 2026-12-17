@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { validateEndpoint } from './direct-broker.mjs';
 
@@ -11,92 +14,57 @@ export class WindowsShareError extends Error {
   }
 }
 
-// Standard Windows APIs only. No Select/Enabler library, password retrieval,
-// interactive prompt, drive letter, saved mapping or existing-session removal.
-const helper = String.raw`
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
-$stage = 'input'
-try {
-  $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
-  $server = [string]$request.server
-  if ($server -notmatch '\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}\z') { throw 'Invalid server' }
-  $share = '\\' + $server + '\enabler'
-  $stage = 'windows-api'
-  Add-Type -TypeDefinition @'
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-public static class EnablerShareWindowsApi {
- [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
- private struct Resource {
-  public int scope,type,displayType,usage;
-  public string localName,remoteName,comment,provider;
- }
- [DllImport("mpr.dll", CharSet=CharSet.Unicode)]
- private static extern int WNetAddConnection2(ref Resource resource,string password,string username,int flags);
- [DllImport("mpr.dll", CharSet=CharSet.Unicode)]
- private static extern int WNetGetUser(string resource,StringBuilder user,ref int length);
- public static int Connect(string share) {
-  var resource=new Resource {type=1,remoteName=share};
-  return WNetAddConnection2(ref resource,null,null,0);
- }
- public static int Identity(string share,out string user) {
-  int length=256;
-  var buffer=new StringBuilder(length);
-  int result=WNetGetUser(share,buffer,ref length);
-  if(result==234 && length>0 && length<=4096) {
-   buffer=new StringBuilder(length);
-   result=WNetGetUser(share,buffer,ref length);
-  }
-  user=result==0?buffer.ToString():null;
-  return result;
- }
+// Packaged builds ship the executable. Compile once on demand when running from source.
+let helperPath;
+async function prepareHelper() {
+  const source = path.join(import.meta.dirname, 'WindowsShare.cs');
+  if (!existsSync(source)) return path.join(import.meta.dirname, 'runtime', 'WindowsShare.exe');
+  const directory = path.join(import.meta.dirname, 'dist');
+  await mkdir(directory, { recursive: true });
+  const executable = path.join(directory, 'WindowsShare.exe');
+  const compiler = path.join(process.env.WINDIR, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  await promisify(execFile)(compiler, ['/nologo', '/target:exe', '/platform:x64', '/reference:System.Web.Extensions.dll',
+    `/out:${executable}`, source], { windowsHide: true, timeout: 15000 });
+  return executable;
 }
-'@
-  $stage = 'connect'
-  $code = [EnablerShareWindowsApi]::Connect($share)
-  if ($code -ne 0) { @{ok=$false;stage=$stage;windowsCode=$code} | ConvertTo-Json -Compress; exit 1 }
-  $stage = 'identity'
-  $identity = $null
-  $code = [EnablerShareWindowsApi]::Identity($share,[ref]$identity)
-  if ($code -ne 0) { @{ok=$false;stage=$stage;windowsCode=$code} | ConvertTo-Json -Compress; exit 1 }
-  $stage = 'share-read'
-  $file = [IO.File]::Open($share + '\omsbroker',[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
-  try { if ($file.ReadByte() -lt 0) { throw 'Empty broker metadata' } } finally { $file.Dispose() }
-  @{ok=$true;identity=$identity;shareReadable=$true} | ConvertTo-Json -Compress
-} catch {
-  @{ok=$false;stage=$stage;windowsCode=($_.Exception.HResult -band 65535)} | ConvertTo-Json -Compress
-  exit 1
-}
-`;
 
-function executeHelper(server) {
-  if (!process.env.WINDIR) throw new WindowsShareError('WINDOWS_RUNTIME', 'Windows system configuration is unavailable.');
-  const executable = path.win32.join(process.env.WINDIR, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+async function executeHelper(server) {
+  const executable = await (helperPath ??= prepareHelper().catch(error => {
+    helperPath = undefined;
+    throw error;
+  }));
   return new Promise((resolve, reject) => {
-    const child = execFile(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', helper], {
+    const child = execFile(executable, [], {
       windowsHide: true, encoding: 'utf8', timeout: 15000, maxBuffer: 32768,
     }, (error, stdout, stderr) => {
       let result;
       try { result = JSON.parse(stdout.replace(/^\uFEFF/, '').trim()); }
       catch { reject(new WindowsShareError('WINDOWS_RUNTIME', 'Windows verification did not return a valid result. No credentials or passwords were logged.')); return; }
-      if ((error && result.ok !== false) || stderr.trim()) {
+      if (error || stderr.trim()) {
         reject(new WindowsShareError('WINDOWS_RUNTIME', 'Windows system verification did not complete successfully.'));
         return;
       }
       resolve(result);
     });
     child.stdin.on('error', () => reject(new WindowsShareError('WINDOWS_RUNTIME', 'Windows verification could not receive the server name.')));
-    child.stdin.end(JSON.stringify({ server }));
+    child.stdin.end(server);
   });
 }
+
+const pendingChecks = new Map();
 
 export async function authenticateWindowsShare(server, { platform = process.platform, runHelper = executeHelper } = {}) {
   if (platform !== 'win32') throw new WindowsShareError('WINDOWS_REQUIRED', 'Automatic Windows/SMB connection requires Windows.', 501);
   validateEndpoint(server, 9700);
+  const key = server.toLowerCase();
+  let check = pendingChecks.get(key);
+  if (!check) {
+    // Share only an in-flight check, never a previously verified identity.
+    check = Promise.resolve().then(() => runHelper(server)).finally(() => pendingChecks.delete(key));
+    pendingChecks.set(key, check);
+  }
   let result;
-  try { result = await runHelper(server); }
+  try { result = await check; }
   catch (error) {
     if (error instanceof WindowsShareError) throw error;
     throw new WindowsShareError('WINDOWS_RUNTIME', 'Windows verification failed. System process details are not logged to protect sensitive data.');
