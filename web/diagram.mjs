@@ -779,16 +779,17 @@ export class Diagram {
       const edge = event.target.closest('.uml-association,[data-connection],.uml-sequence-note');
       if (edge) { event.preventDefault(); this.traceAssociation(edge); }
     }, true);
-    this.svg.addEventListener('dblclick', event => {
-      const step = event.target.closest('.uml-sequence-note');
-      if (!step || panned || event.button !== 0) return;
-      event.preventDefault();
-      container.focus({preventScroll:true});
-      document.getSelection().removeAllRanges();
-      this.selectLabels([...step.querySelectorAll('text:not(.sequence-step-number)')], step.dataset.copyText);
-    });
     this.svg.addEventListener('click', event => {
-      if (panned || event.button !== 0 || (event.target.closest('text') && !document.getSelection().isCollapsed)) return;
+      if (panned || event.button !== 0) return;
+      const step = event.detail === 3 && event.target.closest('.uml-sequence-note');
+      if (step) {
+        event.preventDefault();
+        container.focus({preventScroll:true});
+        document.getSelection().removeAllRanges();
+        this.selectLabels([...step.querySelectorAll('text:not(.sequence-step-number)')], step.dataset.copyText);
+        return;
+      }
+      if (event.target.closest('text') && !document.getSelection().isCollapsed) return;
       this.traceAssociation(event.target.closest('.uml-association,[data-connection],.uml-sequence-note'));
       const target = event.target.closest('[data-target]');
       if (!target) return;

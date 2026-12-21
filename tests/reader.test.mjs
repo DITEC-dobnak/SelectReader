@@ -430,17 +430,21 @@ test('diagram text double-clicks select without opening details in every type', 
   }
 });
 
-test('SQD double-click selects all description lines and copies the original step text', t => {
+test('SQD double-click keeps native word selection and triple-click selects the whole step for copying', t => {
   const {view,handlers,containerHandlers,selection} = interactiveDiagram(t);
   selection.isCollapsed = false;
   selection.removeAllRanges = () => { selection.isCollapsed = true; };
   const lines = ['First','line','Second line'].map(textContent => ({
     textContent, getBBox:()=>({}), hasAttribute:()=>false, before(){}, classList:{add(){},remove(){}},
-    closest:selector=>selector === '.uml-sequence-note' ? step : null
+    closest(selector){return selector === 'text' ? this : selector === '.uml-sequence-note' ? step : null;}
   }));
   const step = {dataset:{copyText:'First line\nSecond line'},
     querySelectorAll:selector=>selector === 'text:not(.sequence-step-number)' ? lines : []};
-  handlers.get('dblclick')({button:0,target:lines[1],preventDefault(){}});
+  const click = handlers.get('click');
+  click({button:0,target:lines[1],detail:2,preventDefault:assert.fail});
+  assert.equal(selection.isCollapsed,false);
+  assert.deepEqual(view.selectedLabels,[]);
+  click({button:0,target:lines[1],detail:3,preventDefault(){}});
   assert.deepEqual(view.selectedLabels,lines);
   let copied;
   containerHandlers.get('copy')({clipboardData:{setData:(_,text)=>{copied=text;}},preventDefault(){}});
