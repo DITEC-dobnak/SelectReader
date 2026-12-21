@@ -22,6 +22,8 @@ V sekvenčných diagramoch sa okrem krokov zobrazujú aj samostatné poznámky (
 
 V aktívnom paneli prejdi na ďalšiu kartu diagramu pomocou **Ctrl + Tab**, na predchádzajúcu pomocou **Ctrl + Shift + Tab**.
 
+Dvojklikom na ľubovoľný riadok kroku označíš celý jeho text. **Ctrl + C** ho skopíruje bez čísla kroku a bez zalomení pridaných pri zobrazení.
+
 Kliknutím na krok zobrazíš jemnú prerušovanú čiaru ku každej jeho správe alebo odkazu vpravo. Kliknutím na správu či odkaz zobrazíš iba jeho spojenie s krokom. Kliknutie na pozadie alebo Escape spojenie skryje.
 Riadky „inak“, koniec podmienky a koniec sekcie nemajú vlastné číslo. Kroky vo vetve „inak“ pokračujú v číslovaní predchádzajúcej vetvy.
 

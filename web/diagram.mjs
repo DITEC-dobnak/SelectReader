@@ -682,7 +682,7 @@ export class Diagram {
     container.replaceChildren(this.svg);
     container.addEventListener('copy', event => {
       if (!this.selectedLabels.length || !document.getSelection().isCollapsed) return;
-      event.clipboardData.setData('text/plain', this.selectedLabels.map(node => node.textContent).join('\n'));
+      event.clipboardData.setData('text/plain', this.selectedStepText ?? this.selectedLabels.map(node => node.textContent).join('\n'));
       event.preventDefault();
     });
     container.addEventListener('keydown', event => {
@@ -779,6 +779,14 @@ export class Diagram {
       const edge = event.target.closest('.uml-association,[data-connection],.uml-sequence-note');
       if (edge) { event.preventDefault(); this.traceAssociation(edge); }
     }, true);
+    this.svg.addEventListener('dblclick', event => {
+      const step = event.target.closest('.uml-sequence-note');
+      if (!step || panned || event.button !== 0) return;
+      event.preventDefault();
+      container.focus({preventScroll:true});
+      document.getSelection().removeAllRanges();
+      this.selectLabels([...step.querySelectorAll('text:not(.sequence-step-number)')], step.dataset.copyText);
+    });
     this.svg.addEventListener('click', event => {
       if (panned || event.button !== 0 || (event.target.closest('text') && !document.getSelection().isCollapsed)) return;
       this.traceAssociation(event.target.closest('.uml-association,[data-connection],.uml-sequence-note'));
@@ -807,7 +815,7 @@ export class Diagram {
   clearLabels() {
     this.selectLabels([]);
   }
-  selectLabels(labels) {
+  selectLabels(labels, stepText) {
     const next = new Set(labels);
     for (const [node, background] of this.labelBackgrounds) {
       if (next.has(node)) continue;
@@ -825,6 +833,7 @@ export class Diagram {
       this.labelBackgrounds.set(node,background);
     }
     this.selectedLabels = labels;
+    this.selectedStepText = stepText;
   }
   resizeSteps(stepWidth, clientY) {
     if (stepWidth === this.sequence.descriptionWidth) return;

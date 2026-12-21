@@ -320,7 +320,7 @@ function interactiveDiagram(t, onOpen) {
   globalThis.ResizeObserver = class {observe(){}};
   t.after(()=>{delete globalThis.document;delete globalThis.ResizeObserver;});
   const view = new Diagram({closest:()=>null,replaceChildren(){},addEventListener:(name,handler)=>containerHandlers.set(name,handler),
-    getClientRects:()=>[rect]},null,onOpen);
+    focus(){},getClientRects:()=>[rect]},null,onOpen);
   view.initial = [0,0,2000,2000];
   view.update = ()=>{};
   return {view,handlers,containerHandlers,selection};
@@ -428,6 +428,23 @@ test('diagram text double-clicks select without opening details in every type', 
     handlers.get('click')({...click,detail:0});
     assert.equal(opened.length,2);
   }
+});
+
+test('SQD double-click selects all description lines and copies the original step text', t => {
+  const {view,handlers,containerHandlers,selection} = interactiveDiagram(t);
+  selection.isCollapsed = false;
+  selection.removeAllRanges = () => { selection.isCollapsed = true; };
+  const lines = ['First','line','Second line'].map(textContent => ({
+    textContent, getBBox:()=>({}), hasAttribute:()=>false, before(){}, classList:{add(){},remove(){}},
+    closest:selector=>selector === '.uml-sequence-note' ? step : null
+  }));
+  const step = {dataset:{copyText:'First line\nSecond line'},
+    querySelectorAll:selector=>selector === 'text:not(.sequence-step-number)' ? lines : []};
+  handlers.get('dblclick')({button:0,target:lines[1],preventDefault(){}});
+  assert.deepEqual(view.selectedLabels,lines);
+  let copied;
+  containerHandlers.get('copy')({clipboardData:{setData:(_,text)=>{copied=text;}},preventDefault(){}});
+  assert.equal(copied,'First line\nSecond line');
 });
 
 test('background drag pans by default, Shift selects rows, and text keeps native selection', t => {

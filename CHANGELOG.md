@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## v1.7.1 - 21.12.2026
 
+- Double-click any line of a sequence diagram step to select its entire description. Ctrl+C copies the original text without the step number or extra line breaks from wrapping.
 - Hovering over a step description in a sequence diagram no longer shows a tooltip that repeats the text and obscures the diagram.
 
 ## v1.7.0 - 17.12.2026
